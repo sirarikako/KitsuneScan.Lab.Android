@@ -1,0 +1,141 @@
+package com.kitsunescan.lab
+
+import android.graphics.Bitmap
+import android.os.Debug
+import android.os.SystemClock
+import ai.onnxruntime.*
+import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
+import org.opencv.core.Mat
+import org.opencv.imgproc.Imgproc
+import java.io.File
+import java.nio.FloatBuffer
+import java.util.concurrent.CancellationException
+import kotlin.math.*
+
+data class LabResult(val result: Bitmap, val preprocessed: Bitmap, val score: Bitmap, val log: String)
+
+object Engine {
+    fun run(model: File, source: Bitmap, tile: Int, window: Int, offset: Int, threads: Int,
+            cancelled: () -> Boolean, progress: (Int, Int) -> Unit): LabResult {
+        val started = SystemClock.elapsedRealtime()
+        val w = source.width
+        val h = source.height
+        require(w.toLong()*h <= 12_000_000) { "P0 上限 1200 万像素，请缩小处理尺寸" }
+        val n = w*h
+        val step = Tiles.step(tile)
+        val margin = Tiles.MARGIN
+        val halo = Tiles.HALO
+        fun check() { if (cancelled()) throw CancellationException("已取消") }
+        var peakJava=0L; var peakNative=0L; var peakPss=0L
+        fun sample() {
+            val rt=Runtime.getRuntime()
+            peakJava=max(peakJava,rt.totalMemory()-rt.freeMemory())
+            peakNative=max(peakNative,Debug.getNativeHeapAllocatedSize())
+            val info=Debug.MemoryInfo(); Debug.getMemoryInfo(info)
+            peakPss=max(peakPss,info.totalPss.toLong()*1024)
+        }
+        check()
+        require(OpenCVLoader.initLocal()) { "OpenCV 初始化失败" }
+        val rgba=Mat(); val gray=Mat(); val binary=Mat()
+        val input = ByteArray(n)
+        val pre=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        val previewRgba=Mat()
+        val prepStart=SystemClock.elapsedRealtime()
+        try {
+            Utils.bitmapToMat(source,rgba)
+            Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY)
+            Imgproc.adaptiveThreshold(gray,binary,255.0,Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,Imgproc.THRESH_BINARY,window,offset.toDouble())
+            binary.get(0,0,input)
+            Imgproc.cvtColor(binary,previewRgba,Imgproc.COLOR_GRAY2RGBA)
+            Utils.matToBitmap(previewRgba,pre)
+        } finally { rgba.release(); gray.release(); binary.release(); previewRgba.release() }
+        val prepMs=SystemClock.elapsedRealtime()-prepStart
+        check(); sample()
+        val env=OrtEnvironment.getEnvironment()
+        val loadStart=SystemClock.elapsedRealtime()
+        var loadMs=0L; var inferMs=0L
+        val pixels=IntArray(n); val maskPixels=IntArray(n)
+        // Sliding band: retain only the overlap rows from the previous tile row.
+        val bandHeight=step+2*margin
+        val band=FloatArray(w*bandHeight*5)
+        val patch=FloatArray(3*tile*tile)
+        val total=Tiles.count(w,h,tile)
+        var done=0
+        OrtSession.SessionOptions().use { opt ->
+            opt.setIntraOpNumThreads(threads)
+            opt.setInterOpNumThreads(1)
+            env.createSession(model.absolutePath,opt).use { session ->
+                loadMs=SystemClock.elapsedRealtime()-loadStart
+                require(session.inputNames==setOf("image") && session.outputNames==setOf("restored","mask")) { "ONNX 输入/输出不符合实验契约" }
+                val shape=longArrayOf(1,3,tile.toLong(),tile.toLong())
+                require((session.inputInfo["image"]!!.info as TensorInfo).shape.contentEquals(shape)) { "模型尺寸与分块设置不匹配" }
+                val inferStart=SystemClock.elapsedRealtime()
+                for (y in 0 until h step step) {
+                    check()
+                    for (x in 0 until w step step) {
+                        check()
+                        val area=tile*tile
+                        for (py in 0 until tile) {
+                            val sy=(y+py-halo).coerceIn(0,h-1)
+                            for (px in 0 until tile) {
+                                val sx=(x+px-halo).coerceIn(0,w-1)
+                                val v=(input[sy*w+sx].toInt() and 255)/255f
+                                val p=py*tile+px
+                                patch[p]=v; patch[p+area]=v; patch[p+2*area]=v
+                            }
+                        }
+                        OnnxTensor.createTensor(env,FloatBuffer.wrap(patch),shape).use { t ->
+                            session.run(mapOf("image" to t)).use { result ->
+                                val r=result.get("restored").orElseThrow() as OnnxTensor
+                                val m=result.get("mask").orElseThrow() as OnnxTensor
+                                require(r.info.shape.contentEquals(shape) && m.info.shape.contentEquals(shape))
+                                val rf=r.floatBuffer; val mf=m.floatBuffer
+                                for(gy in max(0,y-margin) until min(h,y+step+margin)) {
+                                    val iy=gy-y+halo; val by=gy-y+margin
+                                    val wy=Tiles.weight(by,step)
+                                    for(gx in max(0,x-margin) until min(w,x+step+margin)) {
+                                        val ix=gx-x+halo; val p=iy*tile+ix
+                                        val weight=wy*Tiles.weight(gx-x+margin,step)
+                                        val b=(by*w+gx)*5
+                                        for(c in 0..2) band[b+c]+=Tiles.pixel(rf.get(p+c*area))*weight
+                                        val score=(mf.get(p)+mf.get(p+area)+mf.get(p+2*area))/3f
+                                        require(score.isFinite()) { "非有限分数" }
+                                        band[b+3]+=score.coerceIn(0f,1f)*weight
+                                        band[b+4]+=weight
+                                    }
+                                }
+                            }
+                        }
+                        done++; sample(); progress(done,total)
+                    }
+                    // Finalize rows that cannot be touched by the next tile row.
+                    val next=y+step
+                    val end=if(next>=h) h else next-margin
+                    for(gy in max(0,y-margin) until end) for(gx in 0 until w) {
+                        val b=((gy-y+margin)*w+gx)*5
+                        val weight=band[b+4]
+                        require(weight>0)
+                        fun channel(c:Int)=Math.rint((band[b+c]/weight).toDouble()).toInt().coerceIn(0,255)
+                        pixels[gy*w+gx]=(0xff shl 24) or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
+                        val s=Tiles.pixel(band[b+3]/weight)
+                        maskPixels[gy*w+gx]=(0xff shl 24) or (s shl 16) or (s shl 8) or s
+                    }
+                    if(next<h) {
+                        val retained=2*margin*w*5
+                        System.arraycopy(band,step*w*5,band,0,retained)
+                        java.util.Arrays.fill(band,retained,band.size,0f)
+                    }
+                }
+                inferMs=SystemClock.elapsedRealtime()-inferStart
+            }
+        }
+        check()
+        val result=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+        val score=Bitmap.createBitmap(maskPixels,w,h,Bitmap.Config.ARGB_8888)
+        sample()
+        val totalMs=SystemClock.elapsedRealtime()-started
+        return LabResult(result,pre,score,
+            "CPU FP32 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
+    }
+}

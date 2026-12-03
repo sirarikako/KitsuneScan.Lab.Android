@@ -1,0 +1,170 @@
+package com.kitsunescan.lab
+
+import android.app.Activity
+import android.os.Bundle
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.widget.*
+import android.view.View
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.*
+
+class MainActivity : Activity() {
+    private val executor=Executors.newSingleThreadExecutor()
+    private val cancelled=AtomicBoolean(false)
+    private var busy=false
+    private var model:File?=null
+    private var modelHash=""
+    private var image:Uri?=null
+    private var output:LabResult?=null
+    private lateinit var status:TextView
+    private lateinit var originalView:ImageView
+    private lateinit var resultView:ImageView
+    private lateinit var modelButton:Button
+    private lateinit var imageButton:Button
+    private lateinit var runButton:Button
+    private lateinit var cancelButton:Button
+    private lateinit var saveButton:Button
+    private lateinit var tile:Spinner
+    private lateinit var edge:Spinner
+    private lateinit var window:EditText
+    private lateinit var offset:EditText
+    private lateinit var threads:Spinner
+    override fun onCreate(state:Bundle?) {
+        super.onCreate(state)
+        val scroll=ScrollView(this)
+        val layout=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(24,24,24,24) }
+        scroll.addView(layout); setContentView(scroll)
+        fun text(s:String)=TextView(this).apply { text=s; textSize=16f; layout.addView(this) }
+        fun button(s:String, action:()->Unit)=Button(this).apply { text=s; setOnClickListener { action() }; layout.addView(this) }
+        fun spinner(values:List<String>, index:Int)=Spinner(this).apply {
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,values)
+            setSelection(index); layout.addView(this)
+        }
+        fun number(s:String)=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
+        text("STRnet2 Android Lab · CPU FP32（P0）")
+        modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
+        imageButton=button("选择图片") { pick(2,"image/*") }
+        text("分块大小（与模型对应）"); tile=spinner(listOf("256","512"),1)
+        text("图像最长边"); edge=spinner(listOf("原始","2400","1600"),0)
+        text("高斯局部窗口（11–151 奇数）"); window=number("101")
+        text("二值化偏移"); offset=number("10")
+        text("CPU 线程"); threads=spinner(listOf("1","2","4","6","8"),2)
+        runButton=button("开始处理") { start() }
+        cancelButton=button("取消（分块边界）") { cancelled.set(true) }
+        saveButton=button("保存结果 PNG") {
+            if(output!=null) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                type="image/png"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_TITLE,"kitsunescan-result.png")
+            },3)
+        }
+        status=text("未选择模型及图片。无网络权限。")
+        text("原图")
+        originalView=ImageView(this).apply { adjustViewBounds=true; maxHeight=800; layout.addView(this) }
+        text("结果 / 诊断")
+        resultView=ImageView(this).apply { adjustViewBounds=true; maxHeight=800; layout.addView(this) }
+        val diagnostic=spinner(listOf("结果","模型输入","手写分数"),0)
+        diagnostic.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(p:AdapterView<*>?) {}
+            override fun onItemSelected(p:AdapterView<*>?,v:View?,pos:Int,id:Long) {
+                output?.let { resultView.setImageBitmap(when(pos){1->it.preprocessed;2->it.score;else->it.result}) }
+            }
+        }
+        controls(false)
+    }
+    private fun controls(value:Boolean) {
+        busy=value; modelButton.isEnabled=!value; imageButton.isEnabled=!value
+        runButton.isEnabled=!value && model!=null && image!=null
+        cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null
+        listOf(tile,edge,window,offset,threads).forEach { it.isEnabled=!value }
+    }
+    private fun pick(code:Int,type:String) {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            this.type=if(code==1) "*/*" else type; addCategory(Intent.CATEGORY_OPENABLE)
+        },code)
+    }
+    @Deprecated("Activity result API for P0")
+    override fun onActivityResult(request:Int,result:Int,data:Intent?) {
+        super.onActivityResult(request,result,data)
+        val uri=data?.data ?: return
+        if(result!=RESULT_OK || busy) return
+        when(request) {
+            1 -> {
+                controls(true); cancelButton.isEnabled=false
+                executor.execute {
+                    val pending=File(cacheDir,"model.pending")
+                    try {
+                        val digest=MessageDigest.getInstance("SHA-256")
+                        contentResolver.openInputStream(uri)!!.use { src ->
+                            pending.outputStream().use { dest ->
+                                val b=ByteArray(65536); var count=0L
+                                while(true) { val n=src.read(b); if(n<0) break; count+=n
+                                    require(count<=200_000_000) { "模型文件过大" }
+                                    digest.update(b,0,n); dest.write(b,0,n)
+                                }
+                            }
+                        }
+                        val file=File(cacheDir,"strnet2.onnx")
+                        java.nio.file.Files.move(pending.toPath(),file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        val hash=digest.digest().joinToString(""){"%02x".format(it)}
+                        runOnUiThread { model=file; modelHash=hash; status.text="模型 SHA256: $hash"; controls(false) }
+                    } catch(e:Exception) { pending.delete(); runOnUiThread { status.text="模型导入失败: ${e.message}"; controls(false) } }
+                }
+            }
+            2 -> { image=uri; output=null; originalView.setImageDrawable(null); resultView.setImageDrawable(null); status.text="图片已选择"; controls(false) }
+            3 -> {
+                val bitmap=output?.result ?: return
+                controls(true); cancelButton.isEnabled=false
+                executor.execute {
+                    try {
+                        contentResolver.openOutputStream(uri,"wt")!!.use { check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                        runOnUiThread { status.append("\n已保存 PNG"); controls(false) }
+                    } catch(e:Exception) { runOnUiThread { status.append("\n保存失败: ${e.message}"); controls(false) } }
+                }
+            }
+        }
+    }
+    private fun start() {
+        val file=model ?: return; val uri=image ?: return
+        val block=tile.selectedItem.toString().toInt()
+        val maxEdge=edge.selectedItem.toString().toIntOrNull() ?: 0
+        val win=window.text.toString().toIntOrNull()
+        val off=offset.text.toString().toIntOrNull()
+        if(win==null || win !in 11..151 || win%2==0 || off==null || off !in 0..30) {
+            status.text="窗口须为11–151奇数；偏移0–30"; return
+        }
+        val cores=threads.selectedItem.toString().toInt()
+        cancelled.set(false); output=null; resultView.setImageDrawable(null); controls(true)
+        status.text="读取图片…"
+        executor.execute {
+            try {
+                val source=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)) { decoder, info, _ ->
+                    val w=info.size.width; val h=info.size.height
+                    val scale=if(maxEdge>0) min(1.0,maxEdge.toDouble()/max(w,h)) else 1.0
+                    val tw=max(1,(w*scale).roundToInt()); val th=max(1,(h*scale).roundToInt())
+                    require(tw.toLong()*th<=12_000_000) { "图片过大，请选择缩小尺寸" }
+                    decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setTargetSize(tw,th)
+                }
+                // Flatten transparency against white, as PC Lab does.
+                val opaque=Bitmap.createBitmap(source.width,source.height,Bitmap.Config.ARGB_8888)
+                android.graphics.Canvas(opaque).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(source,0f,0f,null) }
+                source.recycle()
+                runOnUiThread { originalView.setImageBitmap(opaque) }
+                val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()}) { done,total ->
+                    runOnUiThread { status.text="CPU 推理 $done / $total" }
+                }
+                runOnUiThread {
+                    output=r; resultView.setImageBitmap(r.result)
+                    status.text=r.log+"\n模型 SHA256: "+modelHash; controls(false)
+                }
+            } catch(e:Exception) { runOnUiThread { status.text="处理结束: ${e.message}"; controls(false) } }
+            catch(e:OutOfMemoryError) { runOnUiThread { status.text="内存不足，请选择更小的图像/分块"; controls(false) } }
+        }
+    }
+    override fun onDestroy() { cancelled.set(true); executor.shutdown(); super.onDestroy() }
+}
