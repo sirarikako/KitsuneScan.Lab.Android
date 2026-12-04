@@ -30,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var encryptedButton:Button
     private lateinit var imageButton:Button
     private lateinit var runButton:Button
+    private lateinit var repeatButton:Button
     private lateinit var cancelButton:Button
     private lateinit var saveButton:Button
     private lateinit var tile:Spinner
@@ -58,7 +59,7 @@ class MainActivity : Activity() {
             setSelection(index); layout.addView(this)
         }
         fun number(s:String)=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
-        text("STRnet2 Android Lab · 0.2.4 Session 复用实验")
+        text("STRnet2 Android Lab · 0.2.5 连续稳定性实验")
         modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
         encryptedButton=button("导入加密模型 ZIP") { pick(4,"application/zip") }
         imageButton=button("选择图片") { pick(2,"image/*") }
@@ -82,6 +83,7 @@ class MainActivity : Activity() {
         text("ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}"+(dspSetup?.let { "\nDSP 路径设置失败: ${it.message}" } ?: ""))
         probeButton=button("测试所选后端（无需照片或模型）") { probe() }
         runButton=button("开始处理") { start() }
+        repeatButton=button("连续10轮测试（同图，首轮冷启动）") { start(10) }
         cancelButton=button("取消（分块边界）") { cancelled.set(true) }
         saveButton=button("保存结果 PNG") {
             if(output!=null) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -118,6 +120,7 @@ class MainActivity : Activity() {
     private fun controls(value:Boolean) {
         busy=value; modelButton.isEnabled=!value; encryptedButton.isEnabled=!value; imageButton.isEnabled=!value
         runButton.isEnabled=!value && model!=null && image!=null
+        repeatButton.isEnabled=runButton.isEnabled
         cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null; probeButton.isEnabled=!value
         listOf(tile,edge,window,offset,threads,backend,strict,blend,samples,reuseSession,releaseSession).forEach { it.isEnabled=!value }
     }
@@ -202,7 +205,7 @@ class MainActivity : Activity() {
             runOnUiThread { lastReport=report; status.text=report; controls(false) }
         }
     }
-    private fun start() {
+    private fun start(repeat:Int=1) {
         val file=model ?: return; val uri=image ?: return
         val block=tile.selectedItem.toString().toInt()
         val maxEdge=edge.selectedItem.toString().toIntOrNull() ?: 0
@@ -217,12 +220,19 @@ class MainActivity : Activity() {
         val blendMode=BlendMode.values()[blend.selectedItemPosition]
         val sampleEvery=samples.selectedItem.toString().toInt()
         val reuse=reuseSession.isChecked
+        if(repeat>1 && !reuse) { status.text="连续测试请先勾选 Session 复用"; return }
         cancelled.set(false); output=null; resultView.setImageDrawable(null); controls(true)
         status.text="读取图片…"
+        lastReport=""
         executor.execute {
             val since=BackendDiagnostics.timestamp()
+            val rounds=mutableListOf<BenchmarkRound>()
+            fun partialReport(message:String):String =
+                if(repeat==1) message else RepeatBenchmark.summary(rounds,repeat)+"\n"+message+
+                    "\n\n"+rounds.mapIndexed { i,r -> "第${i+1}轮\n${r.log}" }.joinToString("\n\n")+
+                    "\n模型 SHA256: "+modelHash
             try {
-                if(!reuse) sessionCache.close()
+                if(!reuse || repeat>1) sessionCache.close()
                 val hash=java.security.MessageDigest.getInstance("SHA-256")
                 file.inputStream().use { src -> val b=ByteArray(65536); while(true) { val n=src.read(b); if(n<0)break; hash.update(b,0,n) } }
                 require(hash.digest().joinToString(""){"%02x".format(it)}==modelHash) { "模型 SHA256 不符，请重新导入" }
@@ -239,22 +249,35 @@ class MainActivity : Activity() {
                 android.graphics.Canvas(opaque).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(source,0f,0f,null) }
                 source.recycle()
                 runOnUiThread { originalView.setImageBitmap(opaque) }
-                val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback,blendMode,sampleEvery,
-                    if(reuse) sessionCache else null,modelHash) { done,total ->
-                    runOnUiThread { status.text="${chosen.label} 推理 $done / $total" }
-                }
-                runOnUiThread {
-                    output=r; resultView.setImageBitmap(r.result)
-                    lastReport=r.log+"\n模型 SHA256: "+modelHash
-                    status.text=lastReport; controls(false)
+                for(index in 1..repeat) {
+                    if(cancelled.get()) throw java.util.concurrent.CancellationException("已取消")
+                    val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback,blendMode,sampleEvery,
+                        if(reuse) sessionCache else null,modelHash) { done,total ->
+                        runOnUiThread { status.text="${if(repeat>1) "第 $index/$repeat 轮 · " else ""}${chosen.label} 推理 $done / $total" }
+                    }
+                    rounds.add(BenchmarkRound(r.totalMs,r.runMs,r.peakPssMiB,r.sessionHit,r.log))
+                    if(index<repeat) {
+                        // Intermediate images were never published to the UI; safe to recycle.
+                        r.result.recycle(); r.preprocessed.recycle(); r.score.recycle()
+                        val report=partialReport("继续下一轮")
+                        runOnUiThread { lastReport=report }
+                    } else {
+                        val report=if(repeat==1) r.log+"\n模型 SHA256: "+modelHash else partialReport("测试结束")
+                        val display=if(repeat==1) report else RepeatBenchmark.summary(rounds,repeat)+"\n\n最后一轮\n"+r.log+"\n模型 SHA256: "+modelHash
+                        runOnUiThread {
+                            output=r; resultView.setImageBitmap(r.result)
+                            lastReport=report; status.text=display; controls(false)
+                        }
+                    }
                 }
             } catch(e:Exception) {
                 runCatching { sessionCache.close() }
                 val details="处理结束: ${e.message}"+if(chosen==Backend.GPU || chosen==Backend.NPU) "\n"+BackendDiagnostics.nativeLogs(since) else ""
-                runOnUiThread { lastReport=details; status.text=details; controls(false) }
+                val report=partialReport(details)
+                runOnUiThread { lastReport=report; status.text=report; controls(false) }
             }
-            catch(e:OutOfMemoryError) { runCatching { sessionCache.close() }; runOnUiThread { lastReport="内存不足，请选择更小的图像/分块"; status.text=lastReport; controls(false) } }
-            catch(e:LinkageError) { runCatching { sessionCache.close() }; runOnUiThread { lastReport="原生库加载失败: ${e.message}"; status.text=lastReport; controls(false) } }
+            catch(e:OutOfMemoryError) { runCatching { sessionCache.close() }; val report=partialReport("内存不足，请选择更小的图像/分块"); runOnUiThread { lastReport=report; status.text=report; controls(false) } }
+            catch(e:LinkageError) { runCatching { sessionCache.close() }; val report=partialReport("原生库加载失败: ${e.message}"); runOnUiThread { lastReport=report; status.text=report; controls(false) } }
         }
     }
     override fun onDestroy() {
