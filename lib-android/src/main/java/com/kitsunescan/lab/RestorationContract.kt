@@ -57,9 +57,8 @@ object EngineIdentity {
     const val pipelineVariant="strnet2-l2-candidate-v1"
     const val experimental=true
 }
-data class ExecutionMetadata(val requestedBackend:Backend, val actualProviders:Map<String,ProviderStats>,
-                             val sessionHit:Boolean, val actualBackend:Backend=requestedBackend,
-                             val request:BackendRequest=BackendRequest.valueOf(requestedBackend.name),
+data class ExecutionMetadata(val requestedBackend:BackendRequest, val actualProviders:Map<String,ProviderStats>,
+                             val sessionHit:Boolean, val actualBackend:Backend,
                              val wholeRunFallbackReason:String?=null) {
     val verificationScope:String get()=if(sessionHit) "cached_session_first_tile" else "current_session_first_tile"
     val fallbackOccurred:Boolean get()=wholeRunFallbackReason!=null
@@ -135,7 +134,7 @@ class AndroidRestorationEngine(private val idleTimeoutMs:Long=120_000):AutoClose
             if(!runtime.reuseSession) cache.close()
             val auto=runtime.selection==BackendSelection.AUTO
             val requested=if(auto) BackendRequest.AUTO else BackendRequest.valueOf(runtime.backend.name)
-            val npuAvailable=model.capabilities.supportsHtp &&
+            val npuAvailable=(auto || runtime.backend==Backend.NPU) && model.capabilities.supportsHtp &&
                 Backend.NPU in Backend.available(runtime.nativeLibraryDir)
             if(!auto && runtime.backend==Backend.NPU)
                 require(npuAvailable) { "Requested HTP unavailable or incompatible model" }
@@ -162,8 +161,7 @@ class AndroidRestorationEngine(private val idleTimeoutMs:Long=120_000):AutoClose
                     if(cancelled()) throw CancellationException()
                     output=ContentProtection.restoreInputGrid(raw.result,source.width,source.height,profile.interpolation)
                     if(cancelled()) throw CancellationException()
-                    val execution=checkNotNull(raw.execution).copy(requestedBackend=if(auto) Backend.NPU else runtime.backend,
-                        request=requested,actualBackend=chosen,wholeRunFallbackReason=fallback)
+                    val execution=checkNotNull(raw.execution).copy(requestedBackend=requested,actualBackend=chosen,wholeRunFallbackReason=fallback)
                     val result=raw.copy(result=checkNotNull(output),execution=execution)
                     val diagnosticRaw=if(runtime.diagnostics) raw.result else null
                     if(!runtime.diagnostics && output!==raw.result) raw.result.recycle()

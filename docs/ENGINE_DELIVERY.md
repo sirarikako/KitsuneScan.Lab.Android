@@ -2,23 +2,26 @@
 
 ## 职责与边界
 - :lib-android 是 Android 算法唯一源码；:app 是实验 UI、图片导入、私有模型包解密、诊断 ZIP、后端探针与基准测试。
-- Windows 独立实现，继续使用固定 PC baseline。未冻结的算法标记 experimental=true、pipelineVersion=null，不冒用共通规范版本。
+- Windows 仅保留手动可选 PC 实验。正式 CI 使用本仓独立合成 fixture oracle。pipelineVersion 仅标识 Android 自身冻结规范；当前为 null、pipelineVariant=strnet2-l2-candidate-v1、experimental=true，等待真机验收。
 - 不提交第三方模型权重或个人试卷。模型授权和引擎授权分别审查。
 
 ## 公开 API
 AndroidRestorationEngine.restore 接收 ModelPackage（id/version/SHA256/file/tile）、ProcessingProfile（id/version/schemaVersion 与算法参数）、RuntimeConfig（执行选项）及已定向、白底不透明的 base bitmap。
 调用为阻塞式，必须放在后台串行 worker；进度回调不得重入引擎，取消在分块边界生效，不打断 ORT。releaseSession/close 等待正在执行的 restore，调用者不应在回调内释放。输入属于调用者，返回 Bitmap 属于调用者。诊断模式才生成中间 Bitmap。默认不启用诊断。
 实际 Provider 为首次分块 profiling 或已验证 Session 的缓存结果，不等于每一块都采样。无选定 EP 时失败，严格模式禁止 CPU 回退。
-放大输出位于推理尺度；主仓 Adapter 负责几何映射与持久化，不允许误标 aligned。
+L1 输入是几何校正后的原尺寸不透明图像。正式 L2 images.result 始终恢复输入宽高；推理尺度 raw/pre/score 仅诊断输出。逆缩放使用显式同一插值，半像素映射 x_in=(x_inference+0.5)/scaleX-0.5；scaleX/Y 使用整数实际宽高计算。尺寸恢复不保证模型内容未变形，alignment=INPUT_GRID_RESTORED_CONTENT_UNVERIFIED。主仓仅校验、适配与持久化。
 引擎版本、算法版本、模型版本、Profile schema 和配置版本相互独立。实验任意调参不代表冻结的 profile；导出必须带完整有效参数。
 
 ## ABI、依赖与 Native
 标准 ORT 1.22.0、Android OpenCV 4.12.0（PC 对照仍为 4.11.0），JVM 17、Kotlin 2.0.21、minSdk 33。CPU AAR 同时提供 arm64-v8a/x86_64 自研 JNI；生产 APK 可仅保留 arm64-v8a。Lab QNN 构建仍用 ORT QNN 1.23.2，仅 arm64-v8a；两套 ORT 不得同时解析，QNN 未确认再分发许可不得发布到 Packages。
-QNN 当前通过 nativeLibraryDir 查找物理文件，消费端若未来启用须配置 jniLibs.useLegacyPackaging=true 并验证路径。CPU Lab 与独立消费者不使用 libc++_shared.so pickFirst，存在重复来源必须显式解决。QNN 实验暂保留原策略，不可作为正式交付依据。仅实验 QNN 报告识别已知 Hexagon DSP skeleton，正式 CPU 门禁不得豁免任何宿主 ELF。
+QNN 当前通过 nativeLibraryDir 查找物理文件，消费端若未来启用须配置 jniLibs.useLegacyPackaging=true 并验证路径。CPU Lab 与独立消费者不使用 libc++_shared.so pickFirst，存在重复来源必须显式解决。QNN 实验同样不使用 pickFirst；如重复来源导致失败须解析实际依赖再解决，不可作为正式交付依据。仅实验 QNN 报告识别已知 Hexagon DSP skeleton，正式 CPU 门禁不得豁免任何宿主 ELF。
 NDK r27 开启 flexible page sizes；发布门禁检查 AAR 与最终 APK 的所有 ELF PT_LOAD 对齐及适用的 ZIP 16KB 对齐。consumer-rules.pro 保留 JNI，独立消费者 release 启用 R8 并真实运行合成 ONNX 推理。
 
 ## 16 KB 缺陷修正依据
 首轮 CI 47347002141 的 consumer ARM64 Release 已通过 R8 编译，失败点为 libc++_shared.so 的 4 个 PT_LOAD 均为 4096，其余宿主库均为 16384。OpenCV 官方确认 4.11 Android 使用 NDK 26，修复进入 4.12（[issue #27310](https://github.com/opencv/opencv/issues/27310)、[PR #26057](https://github.com/opencv/opencv/pull/26057)、[issue #26724](https://github.com/opencv/opencv/issues/26724)）。因此仅升级 Android OpenCV；不改变 NDK、ORT、模型、算法参数或 PC 参考版本。重新验证真实合成推理、预处理逐像素一致性、ARM64/x86_64 ELF 与 ZIP 对齐、R8 消费者。ARM64 真机回归仍须独立验收。
+
+## 后端与生命周期
+BackendSelection.AUTO 优先尝试已具备 HTP 条件的 NPU，首块验证实际 provider，允许在未发出进度前对明确 ORT/Provider 验证失败执行整页 CPU 重试；手动 NPU 不静默回退。混合算子不等于整页回退。requestedBackend/actualBackend/actualProviders/wholeRunFallbackReason/mixedExecution/verificationScope 单独记录。capabilities 是可用性候选而非真实模型验证。Session 兼容配置串行复用；120 秒空闲计时器与 restore 共用锁；生命周期 signal 和 close 等待当前调用，回调内禁止重入/释放。模型输入固定 image float32 NCHW、输出 restored/mask 同形状；模型 SHA 与 schema 校验。ContentProtection 只保留输入网格恢复边界，不实现 P2。
 
 ## Maven
 CPU 坐标：io.github.sirarikako.kitsunescan:restoration-android:<version>。
@@ -43,3 +46,6 @@ docs/releases/<version>.md 由维护者记录 commit、EngineVersion、PipelineV
 Owner approval: confirmed
 Redistribution review: confirmed
 ARM64 real-device acceptance: passed
+
+## V0.2.1 后续验收
+独立消费者包含旧工具链实际 R8 ONNX 测试及主仓 AGP 9.5.3、Gradle 9.9.2、Kotlin 2.4.21、JDK21、SDK37.1、minSdk36 Release 构建。CI 产物包含源提交、SHA 和已解析 Maven 依赖清单。QNN 许可见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)。PC 实验及私有加密权重交付仅在可选手动 workflow，非正式门禁。

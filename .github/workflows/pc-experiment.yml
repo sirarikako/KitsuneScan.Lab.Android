@@ -1,0 +1,57 @@
+name: Optional PC Lab experiment
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-onnx:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Checkout pinned PC baseline
+        run: |
+          git clone https://github.com/sirarikako/KitsuneScan.Lab.git pc-lab
+          git -C pc-lab checkout --detach 9ac9ba678699fa12810faa092a20c0b9a1369ae8
+      - name: Install real upstream checkpoint
+        working-directory: pc-lab
+        run: python setup_ai.py --model strnet2
+      - name: Install conversion dependencies
+        run: |
+          & pc-lab/.venv-ai/Scripts/python.exe -m pip install -r scripts/requirements-export.txt
+          & pc-lab/.venv-ai/Scripts/python.exe -m pip check
+      - name: Export and verify real weights (synthetic images)
+        run: |
+          & pc-lab/.venv-ai/Scripts/python.exe scripts/export_verify.py --pc pc-lab --out out
+      - name: Publish numerical report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-onnx-report
+          path: out/report.json
+          if-no-files-found: warn
+      - name: Package verified models for owner (AES-256)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        id: private_models
+        env:
+          LAB_PRIVATE_CONFIG: ${{ secrets.LAB_PRIVATE_CONFIG }}
+        run: |
+          if ($env:LAB_PRIVATE_CONFIG) {
+            & pc-lab/.venv-ai/Scripts/python.exe -m pip install pyzipper==0.3.6
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & pc-lab/.venv-ai/Scripts/python.exe scripts/private_delivery.py pack --out out
+          }
+      - name: Publish encrypted model archives only
+        if: steps.private_models.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: strnet2-encrypted-models
+          path: |
+            out/encrypted/strnet2-256.zip
+            out/encrypted/strnet2-512.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

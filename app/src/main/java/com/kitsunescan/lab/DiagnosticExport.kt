@@ -19,7 +19,7 @@ class DiagnosticExport(
         put("engine_id",EngineIdentity.ID); put("engine_version",EngineIdentity.version)
         put("pipeline_version",JSONObject.NULL); put("pipeline_variant",EngineIdentity.pipelineVariant); put("experimental",EngineIdentity.experimental)
         result.execution?.let { execution ->
-            put("requested_backend",execution.request.name); put("actual_backend",execution.actualBackend.name)
+            put("requested_backend",execution.requestedBackend.name); put("actual_backend",execution.actualBackend.name)
             put("mixed_execution",execution.mixedExecution); put("fallback_reason",execution.wholeRunFallbackReason ?: JSONObject.NULL)
             put("verification_scope",execution.verificationScope); put("fallback_occurred",execution.fallbackOccurred)
             put("actual_providers",JSONObject().apply { execution.actualProviders.forEach { (name,stats) ->

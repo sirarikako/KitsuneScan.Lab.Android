@@ -7,7 +7,35 @@ on:
         description: Version to stage and verify
         default: 0.1.0-dev
         required: true
-      publish:
+      main-baseline:
+    needs: consumer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ENGINE_VERSION: ${{ inputs.engine_version || '0.1.0-dev' }}
+      LAB_MAVEN_MIRROR: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-engine-maven
+          path: .
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.2'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.1 build-tools;37.0.0'
+      - name: Build with KitsuneScan toolchain
+        run: |
+          bash scripts/gradle-network-retry.sh -p consumer-main-baseline -PengineVersion="$ENGINE_VERSION" :app:assembleRelease
+          python scripts/verify_native.py consumer-main-baseline/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 -v 4 consumer-main-baseline/app/build/outputs/apk/release/app-release.apk
+  publish:
         description: Publish verified CPU package (requires owner approval)
         type: boolean
         default: false
@@ -41,6 +69,7 @@ jobs:
           python scripts/test_verify_native.py
           bash scripts/gradle-network-retry.sh -PengineVersion="$ENGINE_VERSION" :lib-android:publishReleasePublicationToStagingRepository
           python scripts/verify_native.py lib-android/build/outputs/aar/lib-android-release.aar
+          git rev-parse HEAD > engine-source-commit.txt
           find build/engine-maven -type f \( -name '*.aar' -o -name '*.pom' \) -exec sha256sum {} \; > engine-sha256.txt
       - name: Generate synthetic model and fixture
         run: |
@@ -79,11 +108,12 @@ jobs:
           path: |
             build/engine-maven/
             engine-sha256.txt
+            engine-source-commit.txt
             runtime-dependencies.txt
             runtime-evidence.json
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: consumer
+    needs: [consumer, main-baseline]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

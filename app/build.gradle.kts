@@ -30,11 +30,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging {
-        // CPU build must fail on ambiguous C++ runtime providers. Preserve the
-        // existing experimental QNN packaging until its separate runtime audit.
-        if (providers.gradleProperty("labQnn").orNull == "true") {
-            jniLibs.pickFirsts += "**/libc++_shared.so"
-        }
+        // Fail on competing C++ runtimes instead of selecting an unknown provider.
         // QNN needs actual filesystem paths to backend libraries.
         jniLibs.useLegacyPackaging = true
     }

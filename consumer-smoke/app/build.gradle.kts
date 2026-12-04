@@ -2,6 +2,7 @@ plugins {
     id("com.android.application") version "8.7.3"
     id("org.jetbrains.kotlin.android") version "2.0.21"
 }
+val qnn = providers.gradleProperty("consumerQnn").orNull == "true"
 val engineVersion=providers.gradleProperty("engineVersion").orElse("0.1.0-dev")
 android {
     namespace = "com.kitsunescan.consumer"
@@ -23,10 +24,11 @@ android {
     testBuildType="release"
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget="17" }
+    if(qnn) packaging { jniLibs.useLegacyPackaging = true }
     // No pickFirst: competing C++ runtime providers must fail the consumer build.
 }
 dependencies {
-    implementation("io.github.sirarikako.kitsunescan:restoration-android:${engineVersion.get()}")
+    implementation("io.github.sirarikako.kitsunescan:${if(qnn) "restoration-android-qnn-experimental" else "restoration-android"}:${engineVersion.get()}")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
 }

@@ -30,6 +30,7 @@ dependencies {
     // 4.11.0 ships a 4 KiB libc++_shared.so (opencv/opencv#27310, fixed by #26057).
     // Keep the PC 4.11 fixtures unchanged to detect output regressions.
     api("org.opencv:opencv:4.12.0")
+    if(qnn) constraints { api("com.qualcomm.qti:qnn-runtime:2.37.1") { version { strictly("2.37.1") } } }
     testImplementation("junit:junit:4.13.2")
 }
 afterEvaluate {
