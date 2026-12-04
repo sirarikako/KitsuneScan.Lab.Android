@@ -1,0 +1,186 @@
+package com.kitsunescan.lab
+
+import android.graphics.Bitmap
+import android.os.Debug
+import android.os.SystemClock
+import ai.onnxruntime.*
+import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
+import org.opencv.core.Mat
+import org.opencv.imgproc.Imgproc
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CancellationException
+import kotlin.math.*
+
+data class LabResult(val result: Bitmap, val preprocessed: Bitmap, val score: Bitmap, val log: String,
+                     val totalMs:Long, val runMs:Long, val peakPssMiB:Long, val sessionHit:Boolean)
+
+object Engine {
+    fun run(model: File, source: Bitmap, tile: Int, window: Int, offset: Int, threads: Int,
+            cancelled: () -> Boolean, backend: Backend = Backend.CPU,
+            nativeLibraryDir: String = "", strict: Boolean = false,
+            blendMode: BlendMode = BlendMode.NATIVE, sampleEvery: Int = 8,
+            sessionCache: SessionCache? = null, modelIdentity: String = "",
+            progress: (Int, Int) -> Unit): LabResult {
+        require(sampleEvery in listOf(1,8))
+        require(sessionCache==null || modelIdentity.isNotBlank()) { "复用 Session 必须提供模型身份" }
+        val started = SystemClock.elapsedRealtime()
+        val w = source.width
+        val h = source.height
+        require(w.toLong()*h <= 12_000_000) { "P0 上限 1200 万像素，请缩小处理尺寸" }
+        val n = w*h
+        val step = Tiles.step(tile)
+        val margin = Tiles.MARGIN
+        val halo = Tiles.HALO
+        fun check() { if (cancelled()) throw CancellationException("已取消") }
+        var peakJava=0L; var peakNative=0L; var peakPss=0L
+        var sampleNanos=0L; var sampleCount=0
+        fun sample() {
+            val sampleStart=SystemClock.elapsedRealtimeNanos()
+            val rt=Runtime.getRuntime()
+            peakJava=max(peakJava,rt.totalMemory()-rt.freeMemory())
+            peakNative=max(peakNative,Debug.getNativeHeapAllocatedSize())
+            val info=Debug.MemoryInfo(); Debug.getMemoryInfo(info)
+            peakPss=max(peakPss,info.totalPss.toLong()*1024)
+            sampleNanos+=SystemClock.elapsedRealtimeNanos()-sampleStart
+            sampleCount++
+        }
+        check()
+        require(OpenCVLoader.initLocal()) { "OpenCV 初始化失败" }
+        val rgba=Mat(); val gray=Mat(); val binary=Mat()
+        val input = ByteArray(n)
+        val pre=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        val previewRgba=Mat()
+        val prepStart=SystemClock.elapsedRealtime()
+        try {
+            Utils.bitmapToMat(source,rgba)
+            Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY)
+            Imgproc.adaptiveThreshold(gray,binary,255.0,Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,Imgproc.THRESH_BINARY,window,offset.toDouble())
+            binary.get(0,0,input)
+            Imgproc.cvtColor(binary,previewRgba,Imgproc.COLOR_GRAY2RGBA)
+            Utils.matToBitmap(previewRgba,pre)
+        } finally { rgba.release(); gray.release(); binary.release(); previewRgba.release() }
+        val prepMs=SystemClock.elapsedRealtime()-prepStart
+        check(); sample()
+        val env=OrtEnvironment.getEnvironment()
+        val loadStart=SystemClock.elapsedRealtime()
+        var loadMs=0L; var inferMs=0L; var sessionHit=false
+        var runNanos=0L; var prepareNanos=0L; var copyNanos=0L; var blendNanos=0L; var profileNanos=0L
+        var firstRunNanos=0L; var providerReport="未验证"
+        var profileDone=false
+        val pixels=IntArray(n); val maskPixels=IntArray(n)
+        // Sliding band: retain only the overlap rows from the previous tile row.
+        val bandHeight=step+2*margin
+        val band=FloatArray(w*bandHeight*5)
+        val patch=FloatArray(3*tile*tile)
+        val restored=FloatArray(patch.size)
+        val scores=FloatArray(patch.size)
+        val weights=FloatArray(bandHeight){ Tiles.weight(it,step) }
+        val direct=ByteBuffer.allocateDirect(patch.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        val total=Tiles.count(w,h,tile)
+        var done=0
+        val cache=sessionCache?:SessionCache()
+        try {
+        cache.useSession(model,modelIdentity,tile,threads,backend,nativeLibraryDir,strict) { entry,hit ->
+                val session=entry.session
+                sessionHit=hit
+                loadMs=SystemClock.elapsedRealtime()-loadStart
+                if(hit) {
+                    providerReport=checkNotNull(entry.verifiedTrace).describe()
+                    profileDone=true
+                }
+                sample()
+                val shape=longArrayOf(1,3,tile.toLong(),tile.toLong())
+                val inferStart=SystemClock.elapsedRealtime()
+                OnnxTensor.createTensor(env,direct,shape).use { t ->
+                val feeds=mapOf("image" to t)
+                for (y in 0 until h step step) {
+                    check()
+                    for (x in 0 until w step step) {
+                        check()
+                        val prepareStart=SystemClock.elapsedRealtimeNanos()
+                        val area=tile*tile
+                        for (py in 0 until tile) {
+                            val sy=(y+py-halo).coerceIn(0,h-1)
+                            for (px in 0 until tile) {
+                                val sx=(x+px-halo).coerceIn(0,w-1)
+                                val v=(input[sy*w+sx].toInt() and 255)/255f
+                                val p=py*tile+px
+                                patch[p]=v; patch[p+area]=v; patch[p+2*area]=v
+                            }
+                        }
+                        direct.clear(); direct.put(patch); direct.rewind()
+                        prepareNanos+=SystemClock.elapsedRealtimeNanos()-prepareStart
+                        val runStart=SystemClock.elapsedRealtimeNanos()
+                        session.run(feeds).use { result ->
+                                val duration=SystemClock.elapsedRealtimeNanos()-runStart
+                                runNanos+=duration
+                                if(done==0) firstRunNanos=duration
+                                val copyStart=SystemClock.elapsedRealtimeNanos()
+                                val r=result.get("restored").orElseThrow() as OnnxTensor
+                                val m=result.get("mask").orElseThrow() as OnnxTensor
+                                require(r.info.shape.contentEquals(shape) && m.info.shape.contentEquals(shape))
+                                val rf=r.floatBuffer; val mf=m.floatBuffer
+                                if(blendMode!=BlendMode.CLASSIC) {
+                                    rf.get(restored); mf.get(scores)
+                                }
+                                copyNanos+=SystemClock.elapsedRealtimeNanos()-copyStart
+                                val blendStart=SystemClock.elapsedRealtimeNanos()
+                                when(blendMode) {
+                                    BlendMode.CLASSIC -> NativeBlend.classic(band,rf,mf,w,h,x,y,tile)
+                                    BlendMode.BULK -> TileBlend.accumulate(band,restored,scores,weights,w,h,x,y,tile)
+                                    BlendMode.NATIVE -> NativeBlend.accumulate(band,restored,scores,weights,w,h,x,y,tile)
+                                }
+                                blendNanos+=SystemClock.elapsedRealtimeNanos()-blendStart
+                        }
+                        if(!profileDone) {
+                            val profileStart=SystemClock.elapsedRealtimeNanos()
+                            val report=entry.verifyFirstRun()
+                            providerReport=report.describe()
+                            profileDone=true
+                            profileNanos+=SystemClock.elapsedRealtimeNanos()-profileStart
+                        }
+                        done++; if(done==1 || done==total || done%sampleEvery==0) sample(); progress(done,total)
+                    }
+                    // Finalize rows that cannot be touched by the next tile row.
+                    val finalizeStart=SystemClock.elapsedRealtimeNanos()
+                    val next=y+step
+                    val end=if(next>=h) h else next-margin
+                    if(blendMode==BlendMode.NATIVE) {
+                        NativeBlend.finish(band,pixels,maskPixels,w,y,max(0,y-margin),end)
+                    } else {
+                    for(gy in max(0,y-margin) until end) for(gx in 0 until w) {
+                        val b=((gy-y+margin)*w+gx)*5
+                        val weight=band[b+4]
+                        require(weight>0)
+                        val red=Math.rint((band[b]/weight).toDouble()).toInt().coerceIn(0,255)
+                        val green=Math.rint((band[b+1]/weight).toDouble()).toInt().coerceIn(0,255)
+                        val blue=Math.rint((band[b+2]/weight).toDouble()).toInt().coerceIn(0,255)
+                        pixels[gy*w+gx]=(0xff shl 24) or (red shl 16) or (green shl 8) or blue
+                        val s=Tiles.pixel(band[b+3]/weight)
+                        maskPixels[gy*w+gx]=(0xff shl 24) or (s shl 16) or (s shl 8) or s
+                    }
+                    }
+                    if(next<h) {
+                        val retained=2*margin*w*5
+                        System.arraycopy(band,step*w*5,band,0,retained)
+                        java.util.Arrays.fill(band,retained,band.size,0f)
+                    }
+                    blendNanos+=SystemClock.elapsedRealtimeNanos()-finalizeStart
+                }
+                }
+                inferMs=SystemClock.elapsedRealtime()-inferStart
+                check()
+        }
+        } finally { if(sessionCache==null) cache.close() }
+        check()
+        val result=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+        val score=Bitmap.createBitmap(maskPixels,w,h,Bitmap.Config.ARGB_8888)
+        sample()
+        val totalMs=SystemClock.elapsedRealtime()-started
+        return LabResult(result,pre,score,
+            "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\nSession: ${if(sessionHit) "复用" else "新建"} · 模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\nORT.run ${runNanos/1000000}ms · 首块 ${firstRunNanos/1000000}ms\n输入准备 ${prepareNanos/1000000}ms · 输出及融合 ${(copyNanos+blendNanos)/1000000}ms\n输出读取 ${copyNanos/1000000}ms · 分块融合 ${blendNanos/1000000}ms\n融合模式: ${blendMode.label} · 内存采样间隔 $sampleEvery 块\n内存采样 ${sampleNanos/1000000}ms ($sampleCount 次)\n首块 profiling ${profileNanos/1000000}ms（计入总耗时）\n${if(sessionHit) "复用 Session 的首次已验证 EP" else "首块实际 EP"}: $providerReport\n严格模式: $strict\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}",totalMs,runNanos/1000000,peakPss/1048576,sessionHit)
+    }
+}

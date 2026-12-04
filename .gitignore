@@ -1,0 +1,15 @@
+.gradle/
+**/build/
+local.properties
+*.onnx
+*.pdparams
+*.pdmodel
+*.pdiparams
+*.jks
+*.keystore
+__pycache__/
+.venv/
+pc-lab/
+out/
+*.p12
+app/src/androidTest/assets/generated/

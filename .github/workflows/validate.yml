@@ -1,0 +1,177 @@
+name: Android Lab P0
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: p0-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-onnx:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Checkout pinned PC baseline
+        run: |
+          git clone https://github.com/sirarikako/KitsuneScan.Lab.git pc-lab
+          git -C pc-lab checkout --detach 9ac9ba678699fa12810faa092a20c0b9a1369ae8
+      - name: Install real upstream checkpoint
+        working-directory: pc-lab
+        run: python setup_ai.py --model strnet2
+      - name: Install conversion dependencies
+        run: |
+          & pc-lab/.venv-ai/Scripts/python.exe -m pip install -r scripts/requirements-export.txt
+          & pc-lab/.venv-ai/Scripts/python.exe -m pip check
+      - name: Export and verify real weights (synthetic images)
+        run: |
+          & pc-lab/.venv-ai/Scripts/python.exe scripts/export_verify.py --pc pc-lab --out out
+      - name: Publish numerical report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-onnx-report
+          path: out/report.json
+          if-no-files-found: warn
+      - name: Package verified models for owner (AES-256)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        id: private_models
+        env:
+          LAB_PRIVATE_CONFIG: ${{ secrets.LAB_PRIVATE_CONFIG }}
+        run: |
+          if ($env:LAB_PRIVATE_CONFIG) {
+            & pc-lab/.venv-ai/Scripts/python.exe -m pip install pyzipper==0.3.6
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & pc-lab/.venv-ai/Scripts/python.exe scripts/private_delivery.py pack --out out
+          }
+      - name: Publish encrypted model archives only
+        if: steps.private_models.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: strnet2-encrypted-models
+          path: |
+            out/encrypted/strnet2-256.zip
+            out/encrypted/strnet2-512.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [standard, qnn]
+      max-parallel: 1
+    runs-on: ubuntu-24.04
+    env:
+      LAB_MAVEN_MIRROR: 'true'
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          # Same-repository PR caches stay in GitHub's PR scope; forks remain read-only.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      - name: Set up Android SDK and pinned native toolchain
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools platforms;android-35 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Verify native toolchain
+        run: |
+          command -v sdkmanager
+          test -f "$ANDROID_HOME/ndk/27.2.12479018/source.properties"
+          "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare owner signing key if configured
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        id: private_sign
+        env:
+          LAB_PRIVATE_CONFIG: ${{ secrets.LAB_PRIVATE_CONFIG }}
+        run: python scripts/private_delivery.py sign --out "$RUNNER_TEMP/kitsunelab.p12"
+      - name: Build and unit tests
+        run: bash scripts/gradle-network-retry.sh -PlabQnn=${{ matrix.runtime == 'qnn' }} :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+      - name: Inspect packaged ARM64 native libraries
+        run: |
+          unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep '^lib/arm64-v8a/'
+          unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -Fx 'lib/arm64-v8a/liblab_blend.so'
+          if [ "${{ matrix.runtime }}" = qnn ]; then
+            unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -E '^lib/arm64-v8a/libQnn(Gpu|Htp)[.]so$'
+          fi
+      - name: Verify APK signing certificate
+        run: |
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          bash scripts/verify-apk-signing.sh "$signer" app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-lab-${{ matrix.runtime }}-${{ steps.private_sign.outputs.available == 'true' && 'debug-fixed' || 'debug-ephemeral' }}
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Remove runner signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/kitsunelab.p12"
+  android-native-smoke:
+    runs-on: ubuntu-24.04
+    env:
+      LAB_MAVEN_MIRROR: 'true'
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          # Same-repository PR caches stay in GitHub's PR scope; forks remain read-only.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      - name: Set up Android SDK and pinned native toolchain
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools platforms;android-35 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Verify native toolchain
+        run: |
+          command -v sdkmanager
+          test -f "$ANDROID_HOME/ndk/27.2.12479018/source.properties"
+          "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --version
+      - name: Generate synthetic ONNX and PC-reference fixtures
+        run: |
+          git clone https://github.com/sirarikako/KitsuneScan.Lab.git pc-lab
+          git -C pc-lab checkout --detach 9ac9ba678699fa12810faa092a20c0b9a1369ae8
+          python -m pip install numpy==1.26.4 Pillow==11.3.0 opencv-python-headless==4.11.0.86 onnx==1.16.2 pyzipper==0.3.6
+          python scripts/synthetic_fixtures.py --pc pc-lab --out app/src/androidTest/assets/generated
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run native Android CPU smoke tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash scripts/gradle-network-retry.sh -PlabEmulator=true :app:connectedDebugAndroidTest
+      - name: Upload instrumented test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-native-test-report
+          path: app/build/outputs/androidTest-results/connected/
+          if-no-files-found: warn
