@@ -43,3 +43,6 @@ STRnet2 Android 可行性验证工程，非正式扫描 App。
 - S25 实测 QNN GPU、HTP 均未分配算子，QNN AAR 不支持 XNNPACK。新增可选厂商原生库声明 libOpenCL.so / libcdsprpc.so，设置 ADSP_LIBRARY_PATH；候选后端按 ORT 注册 EP 和实际库过滤。不是硬件已验证的声明。
 - 独立硬件探针为本项目生成的 1x1 identity Conv + Relu，固定输入 1x3x16x16，严格禁止 CPU 回退（CPU 基准除外），检查实际 EP 及输出最大误差。无需真实模型或照片。探针通过但 STRnet2 失败时再检查模型分图与算子；探针失败先查运行时初始化。
 - 失败时尽力读取本进程相关原生日志，提供复制按钮，不自动上传。系统可能限制 logcat。保留原模型及预处理、签名和原有全量测试。
+
+### CI 下载稳定性
+Android CI 优先使用 Google Cloud 托管 Maven Central 镜像，保留原 Maven Central / Google Maven / Plugin Portal，依赖版本不变；本地默认不启用镜像。Standard/QNN 矩阵串行，减少同一时段下载压力；同仓库 PR 允许 Gradle 缓存写入（GitHub PR scope），fork PR 保持只读。原有限次 429 重试与全部编译/测试/签名检查仍保留。签名私钥仅在 RUNNER_TEMP 中，不在 Gradle 缓存目录。

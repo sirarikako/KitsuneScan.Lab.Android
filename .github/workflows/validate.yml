@@ -64,7 +64,10 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [standard, qnn]
+      max-parallel: 1
     runs-on: ubuntu-24.04
+    env:
+      LAB_MAVEN_MIRROR: 'true'
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -75,6 +78,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          # Same-repository PR caches stay in GitHub's PR scope; forks remain read-only.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -106,6 +111,8 @@ jobs:
         run: rm -f "$RUNNER_TEMP/kitsunelab.p12"
   android-native-smoke:
     runs-on: ubuntu-24.04
+    env:
+      LAB_MAVEN_MIRROR: 'true'
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -119,6 +126,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          # Same-repository PR caches stay in GitHub's PR scope; forks remain read-only.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
       - name: Generate synthetic ONNX and PC-reference fixtures
         run: |
           git clone https://github.com/sirarikako/KitsuneScan.Lab.git pc-lab
