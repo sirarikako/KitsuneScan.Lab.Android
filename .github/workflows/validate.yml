@@ -65,6 +65,7 @@ jobs:
           python scripts/audit_runtime.py "$HOME/.gradle/caches/modules-2/files-2.1" --resolved app/build/runtime-artifacts.tsv --variant "$variant" > runtime-evidence.json
           cp app/build/runtime-artifacts.tsv runtime-dependencies.txt
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: native-runtime-evidence-${{ matrix.runtime }}
           path: |

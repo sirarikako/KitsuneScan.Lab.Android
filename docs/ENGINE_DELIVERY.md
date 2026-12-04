@@ -51,3 +51,9 @@ ARM64 real-device acceptance: passed
 独立消费者包含旧工具链实际 R8 ONNX 测试及主仓 AGP 9.5.3、Gradle 9.9.2、Kotlin 2.4.21、JDK21、SDK37.1、minSdk36 Release 构建。CI 产物包含源提交、SHA 和已解析 Maven 依赖清单。QNN 许可见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)。PC 实验及私有加密权重交付仅在可选手动 workflow，非正式门禁。
 
 QNN 候选 Maven 制品在 CI 本地 staging 验证，不发布；实际解析 AAR/POM/NOTICE 哈希及 C++ 来源记录作为证据，发现重复 C++ 或 ORT 版本不符直接失败。实际权利审查仍未通过。
+
+### 70f4b2a CI 故障复盘
+- Android Native Smoke 成功。CPU Maven 消费者 ARM64/x86_64 的 R8 构建、ELF 16 KiB、ZIP 对齐均通过。
+- Lab Standard/QNN 的 writeRuntimeArtifacts 错误：直接 resolvedConfiguration.resolvedArtifacts 请求本地 :lib-android 多种 secondary variant，未指定 artifactType 而产生歧义。审计目标是外部 Maven 制品，改为 incoming.artifactView.componentFilter(ModuleComponentIdentifier)，保留传递依赖，排除本地 project 产物；自研 JNI 仍由独立 ELF 检查验收。不得使用 lenient 解析。
+- Consumer KVM 初始化错误：udevadm trigger 不支持 --match-subsystem。使用同次已通过 Android Native Smoke 的 --name-match=kvm。
+- QNN consumer 已完成 Maven staging、mergeReleaseNativeLibs、R8，packageRelease 的 IncrementalSplitterRunnable 只输出包装异常，没有底层 cause，不能断定根因。独立 Gradle 工程缺少原 Lab 2 GiB JVM 与 AndroidX 配置，现复用原 Lab gradle.properties；不改变 QNN native 解压契约、依赖及 R8。QNN 制品审计置于打包前，后续打包失败保留审计证据及 --stacktrace；仍要求所有门禁通过。

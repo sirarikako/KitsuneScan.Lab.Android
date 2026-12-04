@@ -1,3 +1,5 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -43,12 +45,18 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
 }
 
+// Audit actual external Maven artifacts, not AGP project secondary variants.
 tasks.register("writeRuntimeArtifacts") {
     doLast {
         val output = layout.buildDirectory.file("runtime-artifacts.tsv").get().asFile
         output.parentFile.mkdirs()
-        output.writeText(configurations.getByName("debugRuntimeClasspath").resolvedConfiguration.resolvedArtifacts
-            .sortedBy { it.moduleVersion.id.toString() }
-            .joinToString("\n") { "${it.moduleVersion.id}\t${it.file.absolutePath}" } + "\n")
+        val view = configurations.getByName("debugRuntimeClasspath").incoming.artifactView {
+            componentFilter { it is ModuleComponentIdentifier }
+        }
+        val rows = view.artifacts.artifacts.map { artifact ->
+            val id = artifact.id.componentIdentifier as ModuleComponentIdentifier
+            "${id.group}:${id.module}:${id.version}\t${artifact.file.absolutePath}"
+        }.sorted()
+        output.writeText(rows.joinToString("\n") + "\n")
     }
 }
