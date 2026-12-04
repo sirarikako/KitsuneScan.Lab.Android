@@ -11,7 +11,18 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0-poc"
-        ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters += if (providers.gradleProperty("labEmulator").orNull == "true") "x86_64" else "arm64-v8a" }
+    }
+    val labKey = System.getenv("LAB_SIGNING_KEY_PATH")
+    if (!labKey.isNullOrBlank()) {
+        signingConfigs.getByName("debug").apply {
+            storeFile = file(labKey)
+            storeType = "PKCS12"
+            storePassword = "android"
+            keyAlias = "kitsunelab"
+            keyPassword = "android"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -24,5 +35,8 @@ dependencies {
     // 1.20.1 was not published for Android; 1.22.0 also addresses ARM64 16 KiB alignment.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("org.opencv:opencv:4.11.0")
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

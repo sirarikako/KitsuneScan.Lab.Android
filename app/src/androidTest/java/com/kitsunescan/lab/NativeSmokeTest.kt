@@ -1,0 +1,84 @@
+package com.kitsunescan.lab
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.CancellationException
+import kotlin.math.abs
+
+@RunWith(AndroidJUnit4::class)
+class NativeSmokeTest {
+    private val inst=InstrumentationRegistry.getInstrumentation()
+    private fun asset(name:String)=inst.context.assets.open("generated/$name")
+    private fun bitmap(name:String)=asset(name).use { requireNotNull(BitmapFactory.decodeStream(it)) }
+    private fun file(name:String)=File(inst.targetContext.cacheDir,name).apply {
+        asset(name).use { src -> outputStream().use { src.copyTo(it) } }
+    }
+    private fun assertPixels(expected:Bitmap,actual:Bitmap,tolerance:Int) {
+        assertEquals(expected.width,actual.width); assertEquals(expected.height,actual.height)
+        val a=IntArray(expected.width*expected.height); val b=IntArray(a.size)
+        expected.getPixels(a,0,expected.width,0,0,expected.width,expected.height)
+        actual.getPixels(b,0,actual.width,0,0,actual.width,actual.height)
+        var max=0
+        for(i in a.indices) for(shift in listOf(0,8,16)) {
+            max=maxOf(max,abs(((a[i] shr shift) and 255)-((b[i] shr shift) and 255)))
+        }
+        assertTrue("maximum RGB delta=$max, allowed=$tolerance",max<=tolerance)
+    }
+    @Test fun realNativeRuntimeAndPcTilingParity() {
+        for(tile in listOf(256,512)) {
+            val model=file("strnet2-$tile.onnx")
+            try {
+                val source=bitmap("$tile-source.png")
+                val updates=mutableListOf<Int>()
+                val result=Engine.run(model,source,tile,101,10,2,{false}) { done,total ->
+                    assertEquals(Tiles.count(source.width,source.height,tile),total)
+                    updates.add(done)
+                }
+                assertEquals((1..Tiles.count(source.width,source.height,tile)).toList(),updates)
+                assertPixels(bitmap("$tile-pre.png"),result.preprocessed,0)
+                assertPixels(bitmap("$tile-result.png"),result.result,1)
+                assertPixels(bitmap("$tile-score.png"),result.score,1)
+                try {
+                    Engine.run(model,source,tile,101,10,2,{true}) { _,_-> }
+                    fail("Cancellation must throw")
+                } catch(_:CancellationException) {}
+                try {
+                    Engine.run(model,source,if(tile==256)512 else 256,101,10,2,{false}) { _,_-> }
+                    fail("Model shape mismatch must throw")
+                } catch(_:IllegalArgumentException) {}
+            } finally { model.delete() }
+        }
+    }
+    @Test fun encryptedImportAuthenticatesAndPreservesPreviousFile() {
+        val target=File(inst.targetContext.cacheDir,"import-test.onnx")
+        try {
+            target.writeText("previous")
+            try {
+                asset("synthetic-encrypted.zip").use { ModelFiles.importModel(it,target,256,"wrong".toCharArray()) }
+                fail("Wrong password must fail")
+            } catch(_:Exception) {}
+            assertEquals("previous",target.readText())
+            val hash=asset("synthetic-encrypted.zip").use { ModelFiles.importModel(it,target,256,"synthetic-test-password".toCharArray()) }
+            val expected=asset("strnet2-256.onnx").use { src ->
+                val md=MessageDigest.getInstance("SHA-256")
+                val buffer=ByteArray(8192)
+                while(true) { val n=src.read(buffer); if(n<0)break; md.update(buffer,0,n) }
+                md.digest().joinToString(""){"%02x".format(it)}
+            }
+            assertEquals(expected,hash)
+            assertArrayEquals(asset("strnet2-256.onnx").use { it.readBytes() },target.readBytes())
+            try {
+                asset("synthetic-encrypted.zip").use { ModelFiles.importModel(it,target,512,"synthetic-test-password".toCharArray()) }
+                fail("Wrong tile must fail")
+            } catch(_:Exception) {}
+            assertArrayEquals(asset("strnet2-256.onnx").use { it.readBytes() },target.readBytes())
+        } finally { target.delete() }
+    }
+}

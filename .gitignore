@@ -11,3 +11,5 @@ __pycache__/
 .venv/
 pc-lab/
 out/
+*.p12
+app/src/androidTest/assets/generated/

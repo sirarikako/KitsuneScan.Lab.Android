@@ -1,6 +1,7 @@
 package com.kitsunescan.lab
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.content.Intent
 import android.graphics.Bitmap
@@ -9,7 +10,6 @@ import android.net.Uri
 import android.widget.*
 import android.view.View
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.*
@@ -26,6 +26,7 @@ class MainActivity : Activity() {
     private lateinit var originalView:ImageView
     private lateinit var resultView:ImageView
     private lateinit var modelButton:Button
+    private lateinit var encryptedButton:Button
     private lateinit var imageButton:Button
     private lateinit var runButton:Button
     private lateinit var cancelButton:Button
@@ -49,6 +50,7 @@ class MainActivity : Activity() {
         fun number(s:String)=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
         text("STRnet2 Android Lab · CPU FP32（P0）")
         modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
+        encryptedButton=button("导入加密模型 ZIP") { pick(4,"application/zip") }
         imageButton=button("选择图片") { pick(2,"image/*") }
         text("分块大小（与模型对应）"); tile=spinner(listOf("256","512"),1)
         text("图像最长边"); edge=spinner(listOf("原始","2400","1600"),0)
@@ -77,14 +79,14 @@ class MainActivity : Activity() {
         controls(false)
     }
     private fun controls(value:Boolean) {
-        busy=value; modelButton.isEnabled=!value; imageButton.isEnabled=!value
+        busy=value; modelButton.isEnabled=!value; encryptedButton.isEnabled=!value; imageButton.isEnabled=!value
         runButton.isEnabled=!value && model!=null && image!=null
         cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null
         listOf(tile,edge,window,offset,threads).forEach { it.isEnabled=!value }
     }
     private fun pick(code:Int,type:String) {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            this.type=if(code==1) "*/*" else type; addCategory(Intent.CATEGORY_OPENABLE)
+            this.type=if(code==1 || code==4) "*/*" else type; addCategory(Intent.CATEGORY_OPENABLE)
         },code)
     }
     @Deprecated("Activity result API for P0")
@@ -93,27 +95,19 @@ class MainActivity : Activity() {
         val uri=data?.data ?: return
         if(result!=RESULT_OK || busy) return
         when(request) {
-            1 -> {
-                controls(true); cancelButton.isEnabled=false
-                executor.execute {
-                    val pending=File(cacheDir,"model.pending")
-                    try {
-                        val digest=MessageDigest.getInstance("SHA-256")
-                        contentResolver.openInputStream(uri)!!.use { src ->
-                            pending.outputStream().use { dest ->
-                                val b=ByteArray(65536); var count=0L
-                                while(true) { val n=src.read(b); if(n<0) break; count+=n
-                                    require(count<=200_000_000) { "模型文件过大" }
-                                    digest.update(b,0,n); dest.write(b,0,n)
-                                }
-                            }
-                        }
-                        val file=File(cacheDir,"strnet2.onnx")
-                        java.nio.file.Files.move(pending.toPath(),file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                        val hash=digest.digest().joinToString(""){"%02x".format(it)}
-                        runOnUiThread { model=file; modelHash=hash; status.text="模型 SHA256: $hash"; controls(false) }
-                    } catch(e:Exception) { pending.delete(); runOnUiThread { status.text="模型导入失败: ${e.message}"; controls(false) } }
+            1 -> importModel(uri, null)
+            4 -> {
+                val password=EditText(this).apply {
+                    inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    isSingleLine=true
                 }
+                AlertDialog.Builder(this).setTitle("模型包密码（本地解密）")
+                    .setView(password).setNegativeButton("取消",null)
+                    .setPositiveButton("导入") { _,_ ->
+                        val chars=password.text.toString().toCharArray()
+                        password.text.clear()
+                        importModel(uri,chars)
+                    }.show()
             }
             2 -> { image=uri; output=null; originalView.setImageDrawable(null); resultView.setImageDrawable(null); status.text="图片已选择"; controls(false) }
             3 -> {
@@ -126,6 +120,22 @@ class MainActivity : Activity() {
                     } catch(e:Exception) { runOnUiThread { status.append("\n保存失败: ${e.message}"); controls(false) } }
                 }
             }
+        }
+    }
+    private fun importModel(uri:Uri,password:CharArray?) {
+        val block=tile.selectedItem.toString().toInt()
+        controls(true); cancelButton.isEnabled=false
+        executor.execute {
+            try {
+                val file=File(cacheDir,"strnet2.onnx")
+                val hash=contentResolver.openInputStream(uri)!!.use { ModelFiles.importModel(it,file,block,password) }
+                runOnUiThread {
+                    model=file; modelHash=hash; output=null; resultView.setImageDrawable(null)
+                    status.text="模型 SHA256: $hash"; controls(false)
+                }
+            } catch(e:Exception) {
+                runOnUiThread { status.text="模型导入失败（请检查密码、分块或文件）: ${e.javaClass.simpleName}"; controls(false) }
+            } finally { password?.fill('\u0000') }
         }
     }
     private fun start() {
