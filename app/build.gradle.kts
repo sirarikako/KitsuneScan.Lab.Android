@@ -11,8 +11,8 @@ android {
         applicationId = "com.kitsunescan.lab"
         minSdk = 33
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.2.6-quality-diagnostics"
+        versionCode = 9
+        versionName = "0.2.7-scale-experiment"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += if (providers.gradleProperty("labEmulator").orNull == "true") "x86_64" else "arm64-v8a" }
     }
