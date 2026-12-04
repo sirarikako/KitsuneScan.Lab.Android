@@ -68,7 +68,7 @@ class MainActivity : Activity() {
         modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
         encryptedButton=button("导入加密模型 ZIP") { pick(4,"application/zip") }
         imageButton=button("选择图片") { pick(2,"image/*") }
-        text("分块大小（与模型对应）"); tile=spinner(listOf("256","512"),1)
+        text("处理配置（ProcessingProfile）"); text("分块大小（与模型对应）"); tile=spinner(listOf("256","512"),1)
         text("基础图像最长边（放大前）"); edge=spinner(listOf("原始","2400","1600","1200"),0)
         text("推理放大倍率"); scale=spinner(listOf("原始 (1×)","1.5×","2×","2.5×"),0)
         text("放大插值"); interpolation=spinner(listOf("Bicubic","Lanczos4"),0)
@@ -78,7 +78,7 @@ class MainActivity : Activity() {
         val libs=File(applicationInfo.nativeLibraryDir)
         val dspSetup=runCatching { Backend.configureDspPath(libs.absolutePath) }.exceptionOrNull()
         backends=Backend.available(libs.absolutePath)
-        text("推理后端（实际执行结果见日志）")
+        text("运行配置（RuntimeConfig）"); text("推理后端（实际执行结果见日志）")
         backend=spinner(backends.map { it.label },0)
         strict=CheckBox(this).apply { text="严格禁止 CPU 回退（加速后端）"; layout.addView(this) }
         text("融合实现（同模型同规则）")
@@ -306,7 +306,7 @@ class MainActivity : Activity() {
                     rounds.add(BenchmarkRound(r.totalMs,r.runMs,r.peakPssMiB,r.sessionHit,scaleReport+"\n"+r.log))
                     if(index<repeat) {
                         // Intermediate images were never published to the UI; safe to recycle.
-                        r.result.recycle(); r.preprocessed.recycle(); r.score.recycle()
+                        r.result.recycle(); r.preprocessed?.recycle(); r.score?.recycle()
                         val report=partialReport("继续下一轮")
                         runOnUiThread { lastReport=report }
                     } else {
@@ -314,6 +314,7 @@ class MainActivity : Activity() {
                         val display=if(repeat==1) report else RepeatBenchmark.summary(rounds,repeat)+"\n\n最后一轮\n"+scaleReport+"\n"+r.log+"\n模型 SHA256: "+modelHash
                         val parameters=org.json.JSONObject().apply {
                             put("app_version",packageManager.getPackageInfo(packageName,0).versionName)
+                            put("profile_id","strnet2-experimental"); put("profile_version",1); put("profile_schema_version",1)
                             put("model_sha256",modelHash); put("source_width",decodedWidth); put("source_height",decodedHeight)
                             put("requested_max_edge",maxEdge); put("tile",block); put("window",actualWindow); put("offset",off)
                             put("base_width",baseImage.width); put("base_height",baseImage.height)

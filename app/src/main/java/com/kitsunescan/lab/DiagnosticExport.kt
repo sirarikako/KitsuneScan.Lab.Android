@@ -16,6 +16,15 @@ class DiagnosticExport(
 ) {
     private val metadata=JSONObject(parameters.toString()).apply {
         put("schema_version",1)
+        put("engine_id",EngineIdentity.ID); put("engine_version",EngineIdentity.version)
+        put("pipeline_version",JSONObject.NULL); put("experimental",EngineIdentity.experimental)
+        result.execution?.let { execution ->
+            put("requested_backend",execution.requestedBackend.name)
+            put("verification_scope",execution.verificationScope); put("fallback_occurred",execution.fallbackOccurred)
+            put("actual_providers",JSONObject().apply { execution.actualProviders.forEach { (name,stats) ->
+                put(name,JSONObject().put("calls",stats.calls).put("micros",stats.micros))
+            } })
+        }
         put("width",original.width); put("height",original.height)
         put("original_semantics",if(baseOriginal==null) "decoded_oriented_white_composited_at_processing_resolution" else "resampled_color_at_inference_resolution")
         put("base_original_available",baseOriginal!=null)
@@ -29,8 +38,8 @@ class DiagnosticExport(
 
     /** Closes the supplied output stream. */
     fun writeTo(destination:OutputStream) {
-        val images=listOf("original.png" to original, "model_input.png" to result.preprocessed,
-            "ai_raw.png" to result.result, "score.png" to result.score)
+        val images=listOf("original.png" to original, "model_input.png" to requireNotNull(result.preprocessed),
+            "ai_raw.png" to result.result, "score.png" to requireNotNull(result.score))
         require(images.all { (_,b) -> b.width==original.width && b.height==original.height && !b.isRecycled }) {
             "诊断图片尺寸不一致或已释放"
         }

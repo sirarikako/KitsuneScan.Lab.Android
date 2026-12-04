@@ -44,9 +44,9 @@ class NativeSmokeTest {
                 assertEquals((1..Tiles.count(source.width,source.height,tile)).toList(),updates)
                 assertTrue(result.log.contains("CPUExecutionProvider"))
                 assertTrue(result.log.contains("ORT.run"))
-                assertPixels(bitmap("$tile-pre.png"),result.preprocessed,0)
+                assertPixels(bitmap("$tile-pre.png"),requireNotNull(result.preprocessed),0)
                 assertPixels(bitmap("$tile-result.png"),result.result,1)
-                assertPixels(bitmap("$tile-score.png"),result.score,1)
+                assertPixels(bitmap("$tile-score.png"),requireNotNull(result.score),1)
                 try {
                     Engine.run(model,source,tile,101,10,2,{true}) { _,_-> }
                     fail("Cancellation must throw")
@@ -120,7 +120,7 @@ class NativeSmokeTest {
                 val native=Engine.run(model,source,tile,101,10,2,{false},blendMode=BlendMode.NATIVE){_,_->}
                 for(actual in listOf(bulk,native)) {
                     assertPixels(classic.result,actual.result,0)
-                    assertPixels(classic.score,actual.score,0)
+                    assertPixels(requireNotNull(classic.score),requireNotNull(actual.score),0)
                 }
             } finally { model.delete() }
         }
@@ -156,7 +156,7 @@ class NativeSmokeTest {
             assertTrue(warm.log,warm.log.contains("Session: 复用"))
             assertTrue(warm.log,warm.log.contains("复用 Session 的首次已验证 EP"))
             assertPixels(cold.result,warm.result,0)
-            assertPixels(cold.score,warm.score,0)
+            assertPixels(requireNotNull(cold.score),requireNotNull(warm.score),0)
             val changedThreads=run(1)
             assertTrue(changedThreads.log,changedThreads.log.contains("Session: 新建"))
             val changedIdentity=run(1,"fixture-new")

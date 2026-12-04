@@ -5,7 +5,7 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import java.io.File
 
-/** Single session, owned by the Activity's serial worker. Never share across Activities. */
+/** Single session, owned by one serialized engine worker. Never close during an active run. */
 class SessionCache : AutoCloseable {
     data class Key(val path:String,val identity:String,val length:Long,val modified:Long,
                    val tile:Int,val threads:Int,val backend:Backend,val libDir:String,val strict:Boolean)
@@ -30,6 +30,7 @@ class SessionCache : AutoCloseable {
     val hasVerifiedSession:Boolean get()=current?.verifiedTrace!=null
 
     /** Cache hits require an already verified session and exactly the same configuration. */
+    @Synchronized
     fun <T> useSession(model:File,identity:String,tile:Int,threads:Int,backend:Backend,
                        libDir:String,strict:Boolean,block:(Entry,Boolean)->T):T {
         require(model.isFile)
@@ -68,6 +69,7 @@ class SessionCache : AutoCloseable {
             throw t
         }
     }
+    @Synchronized
     override fun close() {
         val entry=current
         current=null
