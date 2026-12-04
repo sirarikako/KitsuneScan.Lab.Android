@@ -42,6 +42,8 @@ class NativeSmokeTest {
                     updates.add(done)
                 }
                 assertEquals((1..Tiles.count(source.width,source.height,tile)).toList(),updates)
+                assertTrue(result.log.contains("CPUExecutionProvider"))
+                assertTrue(result.log.contains("ORT.run"))
                 assertPixels(bitmap("$tile-pre.png"),result.preprocessed,0)
                 assertPixels(bitmap("$tile-result.png"),result.result,1)
                 assertPixels(bitmap("$tile-score.png"),result.score,1)
@@ -80,5 +82,24 @@ class NativeSmokeTest {
             } catch(_:Exception) {}
             assertArrayEquals(asset("strnet2-256.onnx").use { it.readBytes() },target.readBytes())
         } finally { target.delete() }
+    }
+    @Test fun profileParserRejectsSilentFallback() {
+        val trace=File(inst.targetContext.cacheDir,"trace-test.json")
+        try {
+            trace.writeText("""[
+              {"cat":"Node","name":"conv_kernel_time","dur":1500,"args":{"provider":"CPUExecutionProvider"}},
+              {"cat":"Node","name":"fused_kernel_time","dur":2000,"args":{"provider":"QNNExecutionProvider"}},
+              {"cat":"Node","name":"fused_fence_before","dur":5,"args":{"provider":"QNNExecutionProvider"}},
+              {"cat":"Session","name":"model_run","dur":9999,"args":{}}
+            ]""")
+            val r=ProviderTrace.read(trace)
+            assertEquals(ProviderStats(1,1500L),r.providers["CPUExecutionProvider"])
+            assertEquals(ProviderStats(1,2000L),r.providers["QNNExecutionProvider"])
+            r.requireBackend(Backend.GPU,false)
+            try { r.requireBackend(Backend.GPU,true); fail("Strict mode must reject CPU fallback") }
+            catch(_:IllegalArgumentException) {}
+            try { r.requireBackend(Backend.XNNPACK,false); fail("Missing target EP must fail") }
+            catch(_:IllegalArgumentException) {}
+        } finally { trace.delete() }
     }
 }

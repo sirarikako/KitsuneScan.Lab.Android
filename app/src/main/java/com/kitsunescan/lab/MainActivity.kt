@@ -36,6 +36,9 @@ class MainActivity : Activity() {
     private lateinit var window:EditText
     private lateinit var offset:EditText
     private lateinit var threads:Spinner
+    private lateinit var backend:Spinner
+    private lateinit var strict:CheckBox
+    private var backends=listOf(Backend.CPU,Backend.XNNPACK)
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         val scroll=ScrollView(this)
@@ -48,15 +51,23 @@ class MainActivity : Activity() {
             setSelection(index); layout.addView(this)
         }
         fun number(s:String)=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
-        text("STRnet2 Android Lab · CPU FP32（P0）")
+        text("STRnet2 Android Lab · 性能实验 P1")
         modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
         encryptedButton=button("导入加密模型 ZIP") { pick(4,"application/zip") }
         imageButton=button("选择图片") { pick(2,"image/*") }
         text("分块大小（与模型对应）"); tile=spinner(listOf("256","512"),1)
-        text("图像最长边"); edge=spinner(listOf("原始","2400","1600"),0)
+        text("图像最长边"); edge=spinner(listOf("原始","2400","1600","1200"),0)
         text("高斯局部窗口（11–151 奇数）"); window=number("101")
         text("二值化偏移"); offset=number("10")
-        text("CPU 线程"); threads=spinner(listOf("1","2","4","6","8"),2)
+        val libs=File(applicationInfo.nativeLibraryDir)
+        backends=listOf(Backend.CPU,Backend.XNNPACK)+listOf(Backend.GPU,Backend.NPU).filter {
+            File(libs,if(it==Backend.GPU)"libQnnGpu.so" else "libQnnHtp.so").isFile
+        }
+        text("推理后端（实际执行结果见日志）")
+        backend=spinner(backends.map { it.label },0)
+        strict=CheckBox(this).apply { text="严格禁止 CPU 回退（加速后端）"; layout.addView(this) }
+        text("CPU / XNNPACK 线程"); threads=spinner(listOf("1","2","4","6","8"),2)
+        text("QNN 库: GPU=${File(libs,"libQnnGpu.so").isFile} / HTP=${File(libs,"libQnnHtp.so").isFile}")
         runButton=button("开始处理") { start() }
         cancelButton=button("取消（分块边界）") { cancelled.set(true) }
         saveButton=button("保存结果 PNG") {
@@ -76,13 +87,21 @@ class MainActivity : Activity() {
                 output?.let { resultView.setImageBitmap(when(pos){1->it.preprocessed;2->it.score;else->it.result}) }
             }
         }
+        val existing=File(cacheDir,"strnet2.onnx")
+        val previousHash=getPreferences(MODE_PRIVATE).getString("modelHash",null)
+        if(existing.isFile && previousHash!=null) {
+            model=existing; modelHash=previousHash
+            val previousTile=getPreferences(MODE_PRIVATE).getInt("modelTile",512)
+            tile.setSelection(if(previousTile==256)0 else 1)
+            status.text="已恢复上次模型 SHA256: $previousHash"
+        }
         controls(false)
     }
     private fun controls(value:Boolean) {
         busy=value; modelButton.isEnabled=!value; encryptedButton.isEnabled=!value; imageButton.isEnabled=!value
         runButton.isEnabled=!value && model!=null && image!=null
         cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null
-        listOf(tile,edge,window,offset,threads).forEach { it.isEnabled=!value }
+        listOf(tile,edge,window,offset,threads,backend,strict).forEach { it.isEnabled=!value }
     }
     private fun pick(code:Int,type:String) {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -131,6 +150,7 @@ class MainActivity : Activity() {
                 val hash=contentResolver.openInputStream(uri)!!.use { ModelFiles.importModel(it,file,block,password) }
                 runOnUiThread {
                     model=file; modelHash=hash; output=null; resultView.setImageDrawable(null)
+                    getPreferences(MODE_PRIVATE).edit().putString("modelHash",hash).putInt("modelTile",block).apply()
                     status.text="模型 SHA256: $hash"; controls(false)
                 }
             } catch(e:Exception) {
@@ -148,10 +168,15 @@ class MainActivity : Activity() {
             status.text="窗口须为11–151奇数；偏移0–30"; return
         }
         val cores=threads.selectedItem.toString().toInt()
+        val chosen=backends[backend.selectedItemPosition]
+        val noFallback=strict.isChecked
         cancelled.set(false); output=null; resultView.setImageDrawable(null); controls(true)
         status.text="读取图片…"
         executor.execute {
             try {
+                val hash=java.security.MessageDigest.getInstance("SHA-256")
+                file.inputStream().use { src -> val b=ByteArray(65536); while(true) { val n=src.read(b); if(n<0)break; hash.update(b,0,n) } }
+                require(hash.digest().joinToString(""){"%02x".format(it)}==modelHash) { "模型 SHA256 不符，请重新导入" }
                 val source=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)) { decoder, info, _ ->
                     val w=info.size.width; val h=info.size.height
                     val scale=if(maxEdge>0) min(1.0,maxEdge.toDouble()/max(w,h)) else 1.0
@@ -165,8 +190,8 @@ class MainActivity : Activity() {
                 android.graphics.Canvas(opaque).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(source,0f,0f,null) }
                 source.recycle()
                 runOnUiThread { originalView.setImageBitmap(opaque) }
-                val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()}) { done,total ->
-                    runOnUiThread { status.text="CPU 推理 $done / $total" }
+                val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback) { done,total ->
+                    runOnUiThread { status.text="${chosen.label} 推理 $done / $total" }
                 }
                 runOnUiThread {
                     output=r; resultView.setImageBitmap(r.result)

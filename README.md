@@ -31,3 +31,10 @@ STRnet2 Android 可行性验证工程，非正式扫描 App。
 
 ## 真机验收
 三星 S25、小米 13 Pro：相同图片、分辨率、分块、模型 SHA；记录加载、预处理、推理、总时间、分块数、Java/native/PSS 采样峰值和手机系统。逐步增加分辨率，确认印刷细节，连续10页观察温度与稳定性。P1 再验证 GPU/NPU、精度、自动批量对比。
+
+## P1 性能实验
+- 原标准 APK 保持 ORT Android 1.22.0；另构建 QNN APK（ORT Android QNN 1.23.2），同 applicationId 和固定签名，版本 0.2.0，可覆盖安装。两个 artifact 名称区分 standard / qnn。QNN APK 仅在实际包含 GPU/HTP 本地库时显示对应候选。库存在不代表手机支持。
+- CPU FP32 为基准，XNNPACK 采用单 ORT CPU 线程 + XNNPACK 指定线程数；QNN GPU 使用 FP32 ONNX 输入，未保证内部 FP32/FP16 精度；HTP 尝试 FP16 计算，仍使用原始 FP32 ONNX，未量化。后端不支持时显示错误，不自动重新运行 CPU。允许显式混合 CPU 分图；可勾选严格禁止 CPU 回退。
+- 首块 ORT profiling 提取实际执行 provider 的 kernel_time 事件数和时间（融合后的节点事件，不是原始算子占比）。若目标后端无执行记录则报错。首块带 profiling，额外开销计入总时间；其余分块不再 profiling。记录 ORT.run、首块、输入准备、输出复制/融合和采样 PSS。GPU/HTP 的真实支持、画质与速度只由真机判断。模型文件、二值化101/10、halo64、blend 不变。
+- 重用直接输入缓冲与 ONNX tensor；增加最长边1200；后续重启可恢复已有缓存模型（重新校验 SHA256；旧版没有记录时需重新导入一次）。
+- 建议相同图片和分辨率分别运行 CPU、XNNPACK、QNN GPU、HTP（不支持则记录错误），从1600开始，再测试原始分辨率。至少记录首次与第二次处理，避免把初始化开销当作稳定性能。GPU FP16 模型转换、INT8、空白分块跳过及自动选后端暂不实施。

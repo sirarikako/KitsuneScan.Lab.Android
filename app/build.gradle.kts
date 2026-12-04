@@ -9,8 +9,8 @@ android {
         applicationId = "com.kitsunescan.lab"
         minSdk = 33
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-poc"
+        versionCode = 2
+        versionName = "0.2.0-performance"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += if (providers.gradleProperty("labEmulator").orNull == "true") "x86_64" else "arm64-v8a" }
     }
@@ -29,11 +29,17 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    packaging { jniLibs.pickFirsts += "**/libc++_shared.so" }
+    packaging {
+        jniLibs.pickFirsts += "**/libc++_shared.so"
+        // QNN needs actual filesystem paths to backend libraries.
+        jniLibs.useLegacyPackaging = true
+    }
 }
 dependencies {
     // 1.20.1 was not published for Android; 1.22.0 also addresses ARM64 16 KiB alignment.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    val qnn = providers.gradleProperty("labQnn").orNull == "true"
+    implementation(if(qnn) "com.microsoft.onnxruntime:onnxruntime-android-qnn:1.23.2"
+                   else "com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("org.opencv:opencv:4.11.0")
     implementation("net.lingala.zip4j:zip4j:2.11.5")
     testImplementation("junit:junit:4.13.2")

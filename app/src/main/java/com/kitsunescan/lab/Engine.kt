@@ -9,7 +9,8 @@ import org.opencv.android.Utils
 import org.opencv.core.Mat
 import org.opencv.imgproc.Imgproc
 import java.io.File
-import java.nio.FloatBuffer
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 import kotlin.math.*
 
@@ -17,7 +18,9 @@ data class LabResult(val result: Bitmap, val preprocessed: Bitmap, val score: Bi
 
 object Engine {
     fun run(model: File, source: Bitmap, tile: Int, window: Int, offset: Int, threads: Int,
-            cancelled: () -> Boolean, progress: (Int, Int) -> Unit): LabResult {
+            cancelled: () -> Boolean, backend: Backend = Backend.CPU,
+            nativeLibraryDir: String = "", strict: Boolean = false,
+            progress: (Int, Int) -> Unit): LabResult {
         val started = SystemClock.elapsedRealtime()
         val w = source.width
         val h = source.height
@@ -55,26 +58,35 @@ object Engine {
         val env=OrtEnvironment.getEnvironment()
         val loadStart=SystemClock.elapsedRealtime()
         var loadMs=0L; var inferMs=0L
+        var runNanos=0L; var prepareNanos=0L; var blendNanos=0L; var profileNanos=0L
+        var firstRunNanos=0L; var providerReport="未验证"
+        var profileDone=false
         val pixels=IntArray(n); val maskPixels=IntArray(n)
         // Sliding band: retain only the overlap rows from the previous tile row.
         val bandHeight=step+2*margin
         val band=FloatArray(w*bandHeight*5)
         val patch=FloatArray(3*tile*tile)
+        val direct=ByteBuffer.allocateDirect(patch.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         val total=Tiles.count(w,h,tile)
         var done=0
+        val profileDir=java.nio.file.Files.createTempDirectory(requireNotNull(model.parentFile).toPath(),"ort-profile-").toFile()
+        try {
         OrtSession.SessionOptions().use { opt ->
-            opt.setIntraOpNumThreads(threads)
-            opt.setInterOpNumThreads(1)
+            backend.configure(opt,threads,nativeLibraryDir,strict)
+            opt.enableProfiling(File(profileDir,"run").absolutePath)
             env.createSession(model.absolutePath,opt).use { session ->
                 loadMs=SystemClock.elapsedRealtime()-loadStart
                 require(session.inputNames==setOf("image") && session.outputNames==setOf("restored","mask")) { "ONNX 输入/输出不符合实验契约" }
                 val shape=longArrayOf(1,3,tile.toLong(),tile.toLong())
                 require((session.inputInfo["image"]!!.info as TensorInfo).shape.contentEquals(shape)) { "模型尺寸与分块设置不匹配" }
                 val inferStart=SystemClock.elapsedRealtime()
+                OnnxTensor.createTensor(env,direct,shape).use { t ->
+                val feeds=mapOf("image" to t)
                 for (y in 0 until h step step) {
                     check()
                     for (x in 0 until w step step) {
                         check()
+                        val prepareStart=SystemClock.elapsedRealtimeNanos()
                         val area=tile*tile
                         for (py in 0 until tile) {
                             val sy=(y+py-halo).coerceIn(0,h-1)
@@ -85,8 +97,14 @@ object Engine {
                                 patch[p]=v; patch[p+area]=v; patch[p+2*area]=v
                             }
                         }
-                        OnnxTensor.createTensor(env,FloatBuffer.wrap(patch),shape).use { t ->
-                            session.run(mapOf("image" to t)).use { result ->
+                        direct.clear(); direct.put(patch); direct.rewind()
+                        prepareNanos+=SystemClock.elapsedRealtimeNanos()-prepareStart
+                        val runStart=SystemClock.elapsedRealtimeNanos()
+                        session.run(feeds).use { result ->
+                                val duration=SystemClock.elapsedRealtimeNanos()-runStart
+                                runNanos+=duration
+                                if(done==0) firstRunNanos=duration
+                                val blendStart=SystemClock.elapsedRealtimeNanos()
                                 val r=result.get("restored").orElseThrow() as OnnxTensor
                                 val m=result.get("mask").orElseThrow() as OnnxTensor
                                 require(r.info.shape.contentEquals(shape) && m.info.shape.contentEquals(shape))
@@ -105,11 +123,21 @@ object Engine {
                                         band[b+4]+=weight
                                     }
                                 }
-                            }
+                                blendNanos+=SystemClock.elapsedRealtimeNanos()-blendStart
+                        }
+                        if(!profileDone) {
+                            val profileStart=SystemClock.elapsedRealtimeNanos()
+                            val trace=File(session.endProfiling())
+                            val report=ProviderTrace.read(trace)
+                            providerReport=report.describe()
+                            report.requireBackend(backend,strict)
+                            profileDone=true
+                            profileNanos+=SystemClock.elapsedRealtimeNanos()-profileStart
                         }
                         done++; sample(); progress(done,total)
                     }
                     // Finalize rows that cannot be touched by the next tile row.
+                    val finalizeStart=SystemClock.elapsedRealtimeNanos()
                     val next=y+step
                     val end=if(next>=h) h else next-margin
                     for(gy in max(0,y-margin) until end) for(gx in 0 until w) {
@@ -126,16 +154,19 @@ object Engine {
                         System.arraycopy(band,step*w*5,band,0,retained)
                         java.util.Arrays.fill(band,retained,band.size,0f)
                     }
+                    blendNanos+=SystemClock.elapsedRealtimeNanos()-finalizeStart
+                }
                 }
                 inferMs=SystemClock.elapsedRealtime()-inferStart
             }
         }
+        } finally { profileDir.deleteRecursively() }
         check()
         val result=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
         val score=Bitmap.createBitmap(maskPixels,w,h,Bitmap.Config.ARGB_8888)
         sample()
         val totalMs=SystemClock.elapsedRealtime()-started
         return LabResult(result,pre,score,
-            "CPU FP32 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
+            "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\nORT.run ${runNanos/1000000}ms · 首块 ${firstRunNanos/1000000}ms\n输入准备 ${prepareNanos/1000000}ms · 输出及融合 ${blendNanos/1000000}ms\n首块 profiling ${profileNanos/1000000}ms（计入总耗时）\n首块实际 EP: $providerReport\n严格模式: $strict\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
     }
 }
