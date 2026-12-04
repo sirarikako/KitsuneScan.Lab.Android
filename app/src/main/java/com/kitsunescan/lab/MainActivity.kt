@@ -37,6 +37,9 @@ class MainActivity : Activity() {
     private lateinit var exportButton:Button
     private lateinit var tile:Spinner
     private lateinit var edge:Spinner
+    private lateinit var scale:Spinner
+    private lateinit var interpolation:Spinner
+    private lateinit var scaleWindow:CheckBox
     private lateinit var window:EditText
     private lateinit var offset:EditText
     private lateinit var threads:Spinner
@@ -61,12 +64,15 @@ class MainActivity : Activity() {
             setSelection(index); layout.addView(this)
         }
         fun number(s:String)=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
-        text("STRnet2 Android Lab · 0.2.6 画质诊断")
+        text("STRnet2 Android Lab · 0.2.7 推理尺度实验")
         modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
         encryptedButton=button("导入加密模型 ZIP") { pick(4,"application/zip") }
         imageButton=button("选择图片") { pick(2,"image/*") }
         text("分块大小（与模型对应）"); tile=spinner(listOf("256","512"),1)
-        text("图像最长边"); edge=spinner(listOf("原始","2400","1600","1200"),0)
+        text("基础图像最长边（放大前）"); edge=spinner(listOf("原始","2400","1600","1200"),0)
+        text("推理放大倍率"); scale=spinner(listOf("原始 (1×)","1.5×","2×","2.5×"),0)
+        text("放大插值"); interpolation=spinner(listOf("Bicubic","Lanczos4"),0)
+        scaleWindow=CheckBox(this).apply { text="高斯窗口随放大倍率调整"; layout.addView(this) }
         text("高斯局部窗口（11–151 奇数）"); window=number("101")
         text("二值化偏移"); offset=number("10")
         val libs=File(applicationInfo.nativeLibraryDir)
@@ -137,7 +143,7 @@ class MainActivity : Activity() {
         repeatButton.isEnabled=runButton.isEnabled
         cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null; probeButton.isEnabled=!value
         exportButton.isEnabled=!value && diagnosticExport!=null
-        listOf(tile,edge,window,offset,threads,backend,strict,blend,samples,reuseSession,releaseSession).forEach { it.isEnabled=!value }
+        listOf(tile,edge,scale,interpolation,scaleWindow,window,offset,threads,backend,strict,blend,samples,reuseSession,releaseSession).forEach { it.isEnabled=!value }
     }
     private fun pick(code:Int,type:String) {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -242,11 +248,15 @@ class MainActivity : Activity() {
         val file=model ?: return; val uri=image ?: return
         val block=tile.selectedItem.toString().toInt()
         val maxEdge=edge.selectedItem.toString().toIntOrNull() ?: 0
+        val factor=InferenceScaleAdapter.FACTORS[scale.selectedItemPosition]
+        val method=ScaleInterpolation.values()[interpolation.selectedItemPosition]
+        val adjustWindow=scaleWindow.isChecked
         val win=window.text.toString().toIntOrNull()
         val off=offset.text.toString().toIntOrNull()
         if(win==null || win !in 11..151 || win%2==0 || off==null || off !in 0..30) {
             status.text="窗口须为11–151奇数；偏移0–30"; return
         }
+        val actualWindow=InferenceScaleAdapter.window(win,factor,adjustWindow)
         val cores=threads.selectedItem.toString().toInt()
         val chosen=backends[backend.selectedItemPosition]
         val noFallback=strict.isChecked
@@ -254,7 +264,7 @@ class MainActivity : Activity() {
         val sampleEvery=samples.selectedItem.toString().toInt()
         val reuse=reuseSession.isChecked
         if(repeat>1 && !reuse) { status.text="连续测试请先勾选 Session 复用"; return }
-        cancelled.set(false); output=null; diagnosticExport=null; resultView.setImageDrawable(null); controls(true)
+        cancelled.set(false); output=null; diagnosticExport=null; originalView.setImageDrawable(null); resultView.setImageDrawable(null); controls(true)
         status.text="读取图片…"
         lastReport=""
         executor.execute {
@@ -273,41 +283,49 @@ class MainActivity : Activity() {
                 val source=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)) { decoder, info, _ ->
                     val w=info.size.width; val h=info.size.height
                     decodedWidth=w; decodedHeight=h
-                    val scale=if(maxEdge>0) min(1.0,maxEdge.toDouble()/max(w,h)) else 1.0
-                    val tw=max(1,(w*scale).roundToInt()); val th=max(1,(h*scale).roundToInt())
-                    require(tw.toLong()*th<=12_000_000) { "图片过大，请选择缩小尺寸" }
+                    val plan=InferenceScaleAdapter.plan(w,h,maxEdge,factor)
                     decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.setTargetSize(tw,th)
+                    decoder.setTargetSize(plan.baseWidth,plan.baseHeight)
                 }
                 // Flatten transparency against white, as PC Lab does.
-                val opaque=Bitmap.createBitmap(source.width,source.height,Bitmap.Config.ARGB_8888)
-                android.graphics.Canvas(opaque).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(source,0f,0f,null) }
+                val baseImage=Bitmap.createBitmap(source.width,source.height,Bitmap.Config.ARGB_8888)
+                android.graphics.Canvas(baseImage).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(source,0f,0f,null) }
                 source.recycle()
+                val plan=InferenceScaleAdapter.plan(baseImage.width,baseImage.height,0,factor)
+                val scaleStart=android.os.SystemClock.elapsedRealtime()
+                val opaque=InferenceScaleAdapter.resize(baseImage,plan,method)
+                val scaleMs=android.os.SystemClock.elapsedRealtime()-scaleStart
+                val scaleReport="基础图 ${baseImage.width}×${baseImage.height} → 推理 ${opaque.width}×${opaque.height} | ${factor}× | ${if(opaque===baseImage) "无插值" else method.name} | 窗口 $win → $actualWindow | 放大 ${scaleMs}ms（推理计时外）"
                 runOnUiThread { originalView.setImageBitmap(opaque) }
                 for(index in 1..repeat) {
                     if(cancelled.get()) throw java.util.concurrent.CancellationException("已取消")
-                    val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback,blendMode,sampleEvery,
+                    val r=Engine.run(file,opaque,block,actualWindow,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback,blendMode,sampleEvery,
                         if(reuse) sessionCache else null,modelHash) { done,total ->
                         runOnUiThread { status.text="${if(repeat>1) "第 $index/$repeat 轮 · " else ""}${chosen.label} 推理 $done / $total" }
                     }
-                    rounds.add(BenchmarkRound(r.totalMs,r.runMs,r.peakPssMiB,r.sessionHit,r.log))
+                    rounds.add(BenchmarkRound(r.totalMs,r.runMs,r.peakPssMiB,r.sessionHit,scaleReport+"\n"+r.log))
                     if(index<repeat) {
                         // Intermediate images were never published to the UI; safe to recycle.
                         r.result.recycle(); r.preprocessed.recycle(); r.score.recycle()
                         val report=partialReport("继续下一轮")
                         runOnUiThread { lastReport=report }
                     } else {
-                        val report=if(repeat==1) r.log+"\n模型 SHA256: "+modelHash else partialReport("测试结束")
-                        val display=if(repeat==1) report else RepeatBenchmark.summary(rounds,repeat)+"\n\n最后一轮\n"+r.log+"\n模型 SHA256: "+modelHash
+                        val report=if(repeat==1) scaleReport+"\n"+r.log+"\n模型 SHA256: "+modelHash else partialReport("测试结束")
+                        val display=if(repeat==1) report else RepeatBenchmark.summary(rounds,repeat)+"\n\n最后一轮\n"+scaleReport+"\n"+r.log+"\n模型 SHA256: "+modelHash
                         val parameters=org.json.JSONObject().apply {
                             put("app_version",packageManager.getPackageInfo(packageName,0).versionName)
                             put("model_sha256",modelHash); put("source_width",decodedWidth); put("source_height",decodedHeight)
-                            put("requested_max_edge",maxEdge); put("tile",block); put("window",win); put("offset",off)
+                            put("requested_max_edge",maxEdge); put("tile",block); put("window",actualWindow); put("offset",off)
+                            put("base_width",baseImage.width); put("base_height",baseImage.height)
+                            put("inference_scale",factor); put("interpolation",if(opaque===baseImage) "none" else method.name)
+                            put("requested_interpolation",method.name); put("scale_window",adjustWindow)
+                            put("base_window",win); put("scale_ms",scaleMs)
+                            put("inference_width",opaque.width); put("inference_height",opaque.height)
                             put("threads",cores); put("backend",chosen.name); put("strict",noFallback)
                             put("blend",blendMode.name); put("sample_every",sampleEvery); put("reuse_session",reuse)
                             put("repeat_requested",repeat); put("exported_round",index)
                         }
-                        val snapshot=DiagnosticExport(opaque,r,parameters,report)
+                        val snapshot=DiagnosticExport(opaque,r,parameters,report,if(opaque!==baseImage) baseImage else null)
                         runOnUiThread {
                             diagnosticExport=snapshot
                             output=r; resultView.setImageBitmap(r.result)

@@ -11,12 +11,14 @@ class DiagnosticExport(
     private val original:Bitmap,
     private val result:LabResult,
     parameters:JSONObject,
-    private val report:String
+    private val report:String,
+    private val baseOriginal:Bitmap?=null
 ) {
     private val metadata=JSONObject(parameters.toString()).apply {
         put("schema_version",1)
         put("width",original.width); put("height",original.height)
-        put("original_semantics","decoded_oriented_white_composited_at_processing_resolution")
+        put("original_semantics",if(baseOriginal==null) "decoded_oriented_white_composited_at_processing_resolution" else "resampled_color_at_inference_resolution")
+        put("base_original_available",baseOriginal!=null)
         put("model_input_semantics","gaussian_adaptive_binary_replicated_to_rgb")
         put("ai_raw_semantics","full_stitched_restored_rgb_uint8")
         put("score_semantics","channel_mean_clamped_weighted_blended_uint8_0_255_not_calibrated_probability")
@@ -40,6 +42,12 @@ class DiagnosticExport(
             }
             for((name,bitmap) in images) entry(name) {
                 check(bitmap.compress(Bitmap.CompressFormat.PNG,100,zip)) { "PNG 编码失败: $name" }
+            }
+            baseOriginal?.let { bitmap ->
+                check(!bitmap.isRecycled)
+                entry("base_original.png") {
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG,100,zip)) { "PNG 编码失败: base_original.png" }
+                }
             }
             entry("metadata.json") { zip.write(metadata.toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }
