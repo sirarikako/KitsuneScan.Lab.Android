@@ -108,8 +108,14 @@ jobs:
           if [ "${{ matrix.runtime }}" = qnn ]; then
             unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -E '^lib/arm64-v8a/libQnn(Gpu|Htp)[.]so$'
           fi
-      - name: Report Native ELF alignment (release gate is strict)
-        run: python scripts/verify_native.py --report-only app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify Native ELF alignment
+        run: |
+          python scripts/test_verify_native.py
+          if [ "${{ matrix.runtime }}" = qnn ]; then
+            python scripts/verify_native.py --report-only --experimental-qnn-dsp app/build/outputs/apk/debug/app-debug.apk
+          else
+            python scripts/verify_native.py app/build/outputs/apk/debug/app-debug.apk
+          fi
       - name: Verify APK signing certificate
         run: |
           signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"

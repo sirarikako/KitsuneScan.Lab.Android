@@ -27,7 +27,9 @@ dependencies {
     // Mutually exclusive runtime. QNN is lab-only pending redistribution review.
     api(if(qnn) "com.microsoft.onnxruntime:onnxruntime-android-qnn:1.23.2"
         else "com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
-    api("org.opencv:opencv:4.11.0")
+    // 4.11.0 ships a 4 KiB libc++_shared.so (opencv/opencv#27310, fixed by #26057).
+    // Keep the PC 4.11 fixtures unchanged to detect output regressions.
+    api("org.opencv:opencv:4.12.0")
     testImplementation("junit:junit:4.13.2")
 }
 afterEvaluate {

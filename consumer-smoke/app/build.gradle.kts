@@ -23,7 +23,7 @@ android {
     testBuildType="release"
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget="17" }
-    packaging { jniLibs.pickFirsts += "**/libc++_shared.so" }
+    // No pickFirst: competing C++ runtime providers must fail the consumer build.
 }
 dependencies {
     implementation("io.github.sirarikako.kitsunescan:restoration-android:${engineVersion.get()}")

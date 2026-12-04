@@ -13,9 +13,12 @@ AndroidRestorationEngine.restore 接收 ModelPackage（id/version/SHA256/file/ti
 引擎版本、算法版本、模型版本、Profile schema 和配置版本相互独立。实验任意调参不代表冻结的 profile；导出必须带完整有效参数。
 
 ## ABI、依赖与 Native
-标准 ORT 1.22.0、OpenCV 4.11.0，JVM 17、Kotlin 2.0.21、minSdk 33。CPU AAR 同时提供 arm64-v8a/x86_64 自研 JNI；生产 APK 可仅保留 arm64-v8a。Lab QNN 构建仍用 ORT QNN 1.23.2，仅 arm64-v8a；两套 ORT 不得同时解析，QNN 未确认再分发许可不得发布到 Packages。
-QNN 当前通过 nativeLibraryDir 查找物理文件，消费端若未来启用须配置 jniLibs.useLegacyPackaging=true 并验证路径。libc++_shared.so 的现有 pickFirst 只是实验兼容手段，正式发布前须检查来源、ABI、版本/符号兼容，不允许掩盖未知冲突。
+标准 ORT 1.22.0、Android OpenCV 4.12.0（PC 对照仍为 4.11.0），JVM 17、Kotlin 2.0.21、minSdk 33。CPU AAR 同时提供 arm64-v8a/x86_64 自研 JNI；生产 APK 可仅保留 arm64-v8a。Lab QNN 构建仍用 ORT QNN 1.23.2，仅 arm64-v8a；两套 ORT 不得同时解析，QNN 未确认再分发许可不得发布到 Packages。
+QNN 当前通过 nativeLibraryDir 查找物理文件，消费端若未来启用须配置 jniLibs.useLegacyPackaging=true 并验证路径。CPU Lab 与独立消费者不使用 libc++_shared.so pickFirst，存在重复来源必须显式解决。QNN 实验暂保留原策略，不可作为正式交付依据。仅实验 QNN 报告识别已知 Hexagon DSP skeleton，正式 CPU 门禁不得豁免任何宿主 ELF。
 NDK r27 开启 flexible page sizes；发布门禁检查 AAR 与最终 APK 的所有 ELF PT_LOAD 对齐及适用的 ZIP 16KB 对齐。consumer-rules.pro 保留 JNI，独立消费者 release 启用 R8 并真实运行合成 ONNX 推理。
+
+## 16 KB 缺陷修正依据
+首轮 CI 47347002141 的 consumer ARM64 Release 已通过 R8 编译，失败点为 libc++_shared.so 的 4 个 PT_LOAD 均为 4096，其余宿主库均为 16384。OpenCV 官方确认 4.11 Android 使用 NDK 26，修复进入 4.12（[issue #27310](https://github.com/opencv/opencv/issues/27310)、[PR #26057](https://github.com/opencv/opencv/pull/26057)、[issue #26724](https://github.com/opencv/opencv/issues/26724)）。因此仅升级 Android OpenCV；不改变 NDK、ORT、模型、算法参数或 PC 参考版本。重新验证真实合成推理、预处理逐像素一致性、ARM64/x86_64 ELF 与 ZIP 对齐、R8 消费者。ARM64 真机回归仍须独立验收。
 
 ## Maven
 CPU 坐标：io.github.sirarikako.kitsunescan:restoration-android:<version>。

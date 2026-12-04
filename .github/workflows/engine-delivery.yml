@@ -38,6 +38,7 @@ jobs:
           python-version: '3.11'
       - name: Stage CPU Maven package
         run: |
+          python scripts/test_verify_native.py
           bash scripts/gradle-network-retry.sh -PengineVersion="$ENGINE_VERSION" :lib-android:publishReleasePublicationToStagingRepository
           python scripts/verify_native.py lib-android/build/outputs/aar/lib-android-release.aar
           find build/engine-maven -type f \( -name '*.aar' -o -name '*.pom' \) -exec sha256sum {} \; > engine-sha256.txt
@@ -50,6 +51,11 @@ jobs:
       - name: Validate consumer ARM64 release binary
         run: |
           gradle -p consumer-smoke -PengineVersion="$ENGINE_VERSION" -Parm64=true :app:assembleRelease
+          python scripts/verify_native.py consumer-smoke/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 consumer-smoke/app/build/outputs/apk/release/app-release.apk
+      - name: Validate consumer x86_64 release binary
+        run: |
+          gradle -p consumer-smoke -PengineVersion="$ENGINE_VERSION" :app:assembleRelease
           python scripts/verify_native.py consumer-smoke/app/build/outputs/apk/release/app-release.apk
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 consumer-smoke/app/build/outputs/apk/release/app-release.apk
       - name: Enable KVM
