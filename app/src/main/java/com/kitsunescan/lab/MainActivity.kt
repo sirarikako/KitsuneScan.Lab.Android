@@ -23,6 +23,7 @@ class MainActivity : Activity() {
     private var modelHash=""
     private var image:Uri?=null
     private var output:LabResult?=null
+    private var diagnosticExport:DiagnosticExport?=null
     private lateinit var status:TextView
     private lateinit var originalView:ImageView
     private lateinit var resultView:ImageView
@@ -33,6 +34,7 @@ class MainActivity : Activity() {
     private lateinit var repeatButton:Button
     private lateinit var cancelButton:Button
     private lateinit var saveButton:Button
+    private lateinit var exportButton:Button
     private lateinit var tile:Spinner
     private lateinit var edge:Spinner
     private lateinit var window:EditText
@@ -59,7 +61,7 @@ class MainActivity : Activity() {
             setSelection(index); layout.addView(this)
         }
         fun number(s:String)=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
-        text("STRnet2 Android Lab · 0.2.5 连续稳定性实验")
+        text("STRnet2 Android Lab · 0.2.6 画质诊断")
         modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
         encryptedButton=button("导入加密模型 ZIP") { pick(4,"application/zip") }
         imageButton=button("选择图片") { pick(2,"image/*") }
@@ -89,6 +91,18 @@ class MainActivity : Activity() {
             if(output!=null) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 type="image/png"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_TITLE,"kitsunescan-result.png")
             },3)
+        }
+        exportButton=button("导出画质实验 ZIP") {
+            if(diagnosticExport!=null) AlertDialog.Builder(this)
+                .setTitle("导出画质实验数据")
+                .setMessage("ZIP 包含原始试卷（含手写）、模型输入、AI 结果、手写分数和运行参数。仅保存到你选择的位置，不自动上传。分享前请确认隐私。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("选择保存位置") { _,_ ->
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        type="application/zip"; addCategory(Intent.CATEGORY_OPENABLE)
+                        putExtra(Intent.EXTRA_TITLE,"kitsunescan-quality.zip")
+                    },5)
+                }.show()
         }
         status=text("未选择模型及图片。无网络权限。").apply { setTextIsSelectable(true) }
         button("复制最近诊断日志") {
@@ -122,6 +136,7 @@ class MainActivity : Activity() {
         runButton.isEnabled=!value && model!=null && image!=null
         repeatButton.isEnabled=runButton.isEnabled
         cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null; probeButton.isEnabled=!value
+        exportButton.isEnabled=!value && diagnosticExport!=null
         listOf(tile,edge,window,offset,threads,backend,strict,blend,samples,reuseSession,releaseSession).forEach { it.isEnabled=!value }
     }
     private fun pick(code:Int,type:String) {
@@ -149,7 +164,25 @@ class MainActivity : Activity() {
                         importModel(uri,chars)
                     }.show()
             }
-            2 -> { image=uri; output=null; originalView.setImageDrawable(null); resultView.setImageDrawable(null); status.text="图片已选择"; controls(false) }
+            2 -> { image=uri; output=null; diagnosticExport=null; originalView.setImageDrawable(null); resultView.setImageDrawable(null); status.text="图片已选择"; controls(false) }
+            5 -> {
+                val snapshot=diagnosticExport ?: return
+                controls(true); cancelButton.isEnabled=false
+                executor.execute {
+                    var temp:File?=null
+                    try {
+                        val archive=File.createTempFile("quality-", ".zip", cacheDir)
+                        temp=archive
+                        archive.outputStream().use { snapshot.writeTo(it) }
+                        checkNotNull(contentResolver.openOutputStream(uri,"wt")).use { dest ->
+                            archive.inputStream().use { it.copyTo(dest) }
+                        }
+                        runOnUiThread { status.append("\n已保存画质实验 ZIP"); controls(false) }
+                    } catch(e:Exception) {
+                        runOnUiThread { status.append("\n导出失败（请删除不完整的目标文件）: ${e.message}"); controls(false) }
+                    } finally { temp?.delete() }
+                }
+            }
             3 -> {
                 val bitmap=output?.result ?: return
                 controls(true); cancelButton.isEnabled=false
@@ -171,7 +204,7 @@ class MainActivity : Activity() {
                 val file=File(cacheDir,"strnet2.onnx")
                 val hash=contentResolver.openInputStream(uri)!!.use { ModelFiles.importModel(it,file,block,password) }
                 runOnUiThread {
-                    model=file; modelHash=hash; output=null; resultView.setImageDrawable(null)
+                    model=file; modelHash=hash; output=null; diagnosticExport=null; resultView.setImageDrawable(null)
                     getPreferences(MODE_PRIVATE).edit().putString("modelHash",hash).putInt("modelTile",block).apply()
                     status.text="模型 SHA256: $hash"; controls(false)
                 }
@@ -221,7 +254,7 @@ class MainActivity : Activity() {
         val sampleEvery=samples.selectedItem.toString().toInt()
         val reuse=reuseSession.isChecked
         if(repeat>1 && !reuse) { status.text="连续测试请先勾选 Session 复用"; return }
-        cancelled.set(false); output=null; resultView.setImageDrawable(null); controls(true)
+        cancelled.set(false); output=null; diagnosticExport=null; resultView.setImageDrawable(null); controls(true)
         status.text="读取图片…"
         lastReport=""
         executor.execute {
@@ -236,8 +269,10 @@ class MainActivity : Activity() {
                 val hash=java.security.MessageDigest.getInstance("SHA-256")
                 file.inputStream().use { src -> val b=ByteArray(65536); while(true) { val n=src.read(b); if(n<0)break; hash.update(b,0,n) } }
                 require(hash.digest().joinToString(""){"%02x".format(it)}==modelHash) { "模型 SHA256 不符，请重新导入" }
+                var decodedWidth=0; var decodedHeight=0
                 val source=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)) { decoder, info, _ ->
                     val w=info.size.width; val h=info.size.height
+                    decodedWidth=w; decodedHeight=h
                     val scale=if(maxEdge>0) min(1.0,maxEdge.toDouble()/max(w,h)) else 1.0
                     val tw=max(1,(w*scale).roundToInt()); val th=max(1,(h*scale).roundToInt())
                     require(tw.toLong()*th<=12_000_000) { "图片过大，请选择缩小尺寸" }
@@ -264,7 +299,17 @@ class MainActivity : Activity() {
                     } else {
                         val report=if(repeat==1) r.log+"\n模型 SHA256: "+modelHash else partialReport("测试结束")
                         val display=if(repeat==1) report else RepeatBenchmark.summary(rounds,repeat)+"\n\n最后一轮\n"+r.log+"\n模型 SHA256: "+modelHash
+                        val parameters=org.json.JSONObject().apply {
+                            put("app_version",packageManager.getPackageInfo(packageName,0).versionName)
+                            put("model_sha256",modelHash); put("source_width",decodedWidth); put("source_height",decodedHeight)
+                            put("requested_max_edge",maxEdge); put("tile",block); put("window",win); put("offset",off)
+                            put("threads",cores); put("backend",chosen.name); put("strict",noFallback)
+                            put("blend",blendMode.name); put("sample_every",sampleEvery); put("reuse_session",reuse)
+                            put("repeat_requested",repeat); put("exported_round",index)
+                        }
+                        val snapshot=DiagnosticExport(opaque,r,parameters,report)
                         runOnUiThread {
+                            diagnosticExport=snapshot
                             output=r; resultView.setImageBitmap(r.result)
                             lastReport=report; status.text=display; controls(false)
                         }
