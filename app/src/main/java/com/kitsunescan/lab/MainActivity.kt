@@ -17,6 +17,7 @@ import kotlin.math.*
 class MainActivity : Activity() {
     private val executor=Executors.newSingleThreadExecutor()
     private val cancelled=AtomicBoolean(false)
+    private val sessionCache=SessionCache()
     private var busy=false
     private var model:File?=null
     private var modelHash=""
@@ -40,6 +41,8 @@ class MainActivity : Activity() {
     private lateinit var strict:CheckBox
     private lateinit var blend:Spinner
     private lateinit var samples:Spinner
+    private lateinit var reuseSession:CheckBox
+    private lateinit var releaseSession:Button
     private lateinit var probeButton:Button
     private var lastReport=""
     private var backends=listOf(Backend.CPU,Backend.XNNPACK)
@@ -55,7 +58,7 @@ class MainActivity : Activity() {
             setSelection(index); layout.addView(this)
         }
         fun number(s:String)=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
-        text("STRnet2 Android Lab · 0.2.3 原生融合实验")
+        text("STRnet2 Android Lab · 0.2.4 Session 复用实验")
         modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
         encryptedButton=button("导入加密模型 ZIP") { pick(4,"application/zip") }
         imageButton=button("选择图片") { pick(2,"image/*") }
@@ -72,6 +75,8 @@ class MainActivity : Activity() {
         text("融合实现（同模型同规则）")
         blend=spinner(BlendMode.values().map { it.label },2)
         text("内存采样间隔（块）"); samples=spinner(listOf("8","1"),0)
+        reuseSession=CheckBox(this).apply { text="复用已验证模型 Session"; isChecked=true; layout.addView(this) }
+        releaseSession=button("释放模型 Session") { releaseModelSession() }
         text("CPU / XNNPACK 线程"); threads=spinner(listOf("1","2","4","6","8"),2)
         text("QNN 库: GPU=${File(libs,"libQnnGpu.so").isFile} / HTP=${File(libs,"libQnnHtp.so").isFile}")
         text("ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}"+(dspSetup?.let { "\nDSP 路径设置失败: ${it.message}" } ?: ""))
@@ -114,7 +119,7 @@ class MainActivity : Activity() {
         busy=value; modelButton.isEnabled=!value; encryptedButton.isEnabled=!value; imageButton.isEnabled=!value
         runButton.isEnabled=!value && model!=null && image!=null
         cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null; probeButton.isEnabled=!value
-        listOf(tile,edge,window,offset,threads,backend,strict,blend,samples).forEach { it.isEnabled=!value }
+        listOf(tile,edge,window,offset,threads,backend,strict,blend,samples,reuseSession,releaseSession).forEach { it.isEnabled=!value }
     }
     private fun pick(code:Int,type:String) {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -159,6 +164,7 @@ class MainActivity : Activity() {
         controls(true); cancelButton.isEnabled=false
         executor.execute {
             try {
+                sessionCache.close()
                 val file=File(cacheDir,"strnet2.onnx")
                 val hash=contentResolver.openInputStream(uri)!!.use { ModelFiles.importModel(it,file,block,password) }
                 runOnUiThread {
@@ -171,6 +177,14 @@ class MainActivity : Activity() {
             } finally { password?.fill('\u0000') }
         }
     }
+    private fun releaseModelSession() {
+        controls(true); cancelButton.isEnabled=false
+        executor.execute {
+            val report=try { sessionCache.close(); "模型 Session 已释放，下一次将重新加载" }
+                       catch(e:Exception) { "释放 Session 失败: ${e.message}" }
+            runOnUiThread { lastReport=report; status.text=report; controls(false) }
+        }
+    }
     private fun probe() {
         val selected=backends[backend.selectedItemPosition]
         val cores=threads.selectedItem.toString().toInt()
@@ -179,6 +193,7 @@ class MainActivity : Activity() {
         executor.execute {
             val since=BackendDiagnostics.timestamp()
             val report=try {
+                sessionCache.close()
                 val bytes=assets.open("backend-probe.b64").bufferedReader().use { android.util.Base64.decode(it.readText(),android.util.Base64.DEFAULT) }
                 BackendDiagnostics.probe(bytes,cacheDir,applicationInfo.nativeLibraryDir,selected,cores)
             } catch(e:Exception) {
@@ -201,11 +216,13 @@ class MainActivity : Activity() {
         val noFallback=strict.isChecked
         val blendMode=BlendMode.values()[blend.selectedItemPosition]
         val sampleEvery=samples.selectedItem.toString().toInt()
+        val reuse=reuseSession.isChecked
         cancelled.set(false); output=null; resultView.setImageDrawable(null); controls(true)
         status.text="读取图片…"
         executor.execute {
             val since=BackendDiagnostics.timestamp()
             try {
+                if(!reuse) sessionCache.close()
                 val hash=java.security.MessageDigest.getInstance("SHA-256")
                 file.inputStream().use { src -> val b=ByteArray(65536); while(true) { val n=src.read(b); if(n<0)break; hash.update(b,0,n) } }
                 require(hash.digest().joinToString(""){"%02x".format(it)}==modelHash) { "模型 SHA256 不符，请重新导入" }
@@ -222,7 +239,8 @@ class MainActivity : Activity() {
                 android.graphics.Canvas(opaque).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(source,0f,0f,null) }
                 source.recycle()
                 runOnUiThread { originalView.setImageBitmap(opaque) }
-                val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback,blendMode,sampleEvery) { done,total ->
+                val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback,blendMode,sampleEvery,
+                    if(reuse) sessionCache else null,modelHash) { done,total ->
                     runOnUiThread { status.text="${chosen.label} 推理 $done / $total" }
                 }
                 runOnUiThread {
@@ -231,12 +249,19 @@ class MainActivity : Activity() {
                     status.text=lastReport; controls(false)
                 }
             } catch(e:Exception) {
+                runCatching { sessionCache.close() }
                 val details="处理结束: ${e.message}"+if(chosen==Backend.GPU || chosen==Backend.NPU) "\n"+BackendDiagnostics.nativeLogs(since) else ""
                 runOnUiThread { lastReport=details; status.text=details; controls(false) }
             }
-            catch(e:OutOfMemoryError) { runOnUiThread { lastReport="内存不足，请选择更小的图像/分块"; status.text=lastReport; controls(false) } }
-            catch(e:LinkageError) { runOnUiThread { lastReport="原生库加载失败: ${e.message}"; status.text=lastReport; controls(false) } }
+            catch(e:OutOfMemoryError) { runCatching { sessionCache.close() }; runOnUiThread { lastReport="内存不足，请选择更小的图像/分块"; status.text=lastReport; controls(false) } }
+            catch(e:LinkageError) { runCatching { sessionCache.close() }; runOnUiThread { lastReport="原生库加载失败: ${e.message}"; status.text=lastReport; controls(false) } }
         }
     }
-    override fun onDestroy() { cancelled.set(true); executor.shutdown(); super.onDestroy() }
+    override fun onDestroy() {
+        cancelled.set(true)
+        // Queue disposal on the same worker, after any in-flight inference.
+        executor.execute { runCatching { sessionCache.close() } }
+        executor.shutdown()
+        super.onDestroy()
+    }
 }

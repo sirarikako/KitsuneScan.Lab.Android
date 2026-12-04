@@ -140,4 +140,35 @@ class NativeSmokeTest {
         }
         assertArrayEquals(a,b,0f)
     }
+    @Test fun sessionReuseMatchesColdAndInvalidatesOnSettingsChange() {
+        val tile=256
+        val model=file("strnet2-$tile.onnx")
+        val cache=SessionCache()
+        try {
+            val source=bitmap("$tile-source.png")
+            fun run(threads:Int=2,identity:String="fixture",cancel:()->Boolean={false}) =
+                Engine.run(model,source,tile,101,10,threads,cancel,
+                    sessionCache=cache,modelIdentity=identity){_,_->}
+            val cold=run()
+            assertTrue(cold.log,cold.log.contains("Session: 新建"))
+            assertTrue(cache.hasVerifiedSession)
+            val warm=run()
+            assertTrue(warm.log,warm.log.contains("Session: 复用"))
+            assertTrue(warm.log,warm.log.contains("复用 Session 的首次已验证 EP"))
+            assertPixels(cold.result,warm.result,0)
+            assertPixels(cold.score,warm.score,0)
+            val changedThreads=run(1)
+            assertTrue(changedThreads.log,changedThreads.log.contains("Session: 新建"))
+            val changedIdentity=run(1,"fixture-new")
+            assertTrue(changedIdentity.log,changedIdentity.log.contains("Session: 新建"))
+            // Cancel after session acquisition / first tile. No failed session may be reused.
+            var checks=0
+            try { run(1,"fixture-new"){ ++checks>=5 }; fail("Must cancel") }
+            catch(_:CancellationException) {}
+            assertFalse(cache.hasVerifiedSession)
+            assertTrue(run(1,"fixture-new").log.contains("Session: 新建"))
+            cache.close()
+            assertFalse(cache.hasVerifiedSession)
+        } finally { cache.close(); model.delete() }
+    }
 }

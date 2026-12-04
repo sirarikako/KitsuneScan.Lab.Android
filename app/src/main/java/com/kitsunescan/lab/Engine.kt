@@ -21,8 +21,10 @@ object Engine {
             cancelled: () -> Boolean, backend: Backend = Backend.CPU,
             nativeLibraryDir: String = "", strict: Boolean = false,
             blendMode: BlendMode = BlendMode.NATIVE, sampleEvery: Int = 8,
+            sessionCache: SessionCache? = null, modelIdentity: String = "",
             progress: (Int, Int) -> Unit): LabResult {
         require(sampleEvery in listOf(1,8))
+        require(sessionCache==null || modelIdentity.isNotBlank()) { "复用 Session 必须提供模型身份" }
         val started = SystemClock.elapsedRealtime()
         val w = source.width
         val h = source.height
@@ -63,7 +65,7 @@ object Engine {
         check(); sample()
         val env=OrtEnvironment.getEnvironment()
         val loadStart=SystemClock.elapsedRealtime()
-        var loadMs=0L; var inferMs=0L
+        var loadMs=0L; var inferMs=0L; var sessionHit=false
         var runNanos=0L; var prepareNanos=0L; var copyNanos=0L; var blendNanos=0L; var profileNanos=0L
         var firstRunNanos=0L; var providerReport="未验证"
         var profileDone=false
@@ -78,17 +80,18 @@ object Engine {
         val direct=ByteBuffer.allocateDirect(patch.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         val total=Tiles.count(w,h,tile)
         var done=0
-        val profileDir=java.nio.file.Files.createTempDirectory(requireNotNull(model.parentFile).toPath(),"ort-profile-").toFile()
+        val cache=sessionCache?:SessionCache()
         try {
-        OrtSession.SessionOptions().use { opt ->
-            backend.configure(opt,threads,nativeLibraryDir,strict)
-            opt.enableProfiling(File(profileDir,"run").absolutePath)
-            env.createSession(model.absolutePath,opt).use { session ->
+        cache.useSession(model,modelIdentity,tile,threads,backend,nativeLibraryDir,strict) { entry,hit ->
+                val session=entry.session
+                sessionHit=hit
                 loadMs=SystemClock.elapsedRealtime()-loadStart
+                if(hit) {
+                    providerReport=checkNotNull(entry.verifiedTrace).describe()
+                    profileDone=true
+                }
                 sample()
-                require(session.inputNames==setOf("image") && session.outputNames==setOf("restored","mask")) { "ONNX 输入/输出不符合实验契约" }
                 val shape=longArrayOf(1,3,tile.toLong(),tile.toLong())
-                require((session.inputInfo["image"]!!.info as TensorInfo).shape.contentEquals(shape)) { "模型尺寸与分块设置不匹配" }
                 val inferStart=SystemClock.elapsedRealtime()
                 OnnxTensor.createTensor(env,direct,shape).use { t ->
                 val feeds=mapOf("image" to t)
@@ -133,10 +136,8 @@ object Engine {
                         }
                         if(!profileDone) {
                             val profileStart=SystemClock.elapsedRealtimeNanos()
-                            val trace=File(session.endProfiling())
-                            val report=ProviderTrace.read(trace)
+                            val report=entry.verifyFirstRun()
                             providerReport=report.describe()
-                            report.requireBackend(backend,strict)
                             profileDone=true
                             profileNanos+=SystemClock.elapsedRealtimeNanos()-profileStart
                         }
@@ -170,15 +171,15 @@ object Engine {
                 }
                 }
                 inferMs=SystemClock.elapsedRealtime()-inferStart
-            }
+                check()
         }
-        } finally { profileDir.deleteRecursively() }
+        } finally { if(sessionCache==null) cache.close() }
         check()
         val result=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
         val score=Bitmap.createBitmap(maskPixels,w,h,Bitmap.Config.ARGB_8888)
         sample()
         val totalMs=SystemClock.elapsedRealtime()-started
         return LabResult(result,pre,score,
-            "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\nORT.run ${runNanos/1000000}ms · 首块 ${firstRunNanos/1000000}ms\n输入准备 ${prepareNanos/1000000}ms · 输出及融合 ${(copyNanos+blendNanos)/1000000}ms\n输出读取 ${copyNanos/1000000}ms · 分块融合 ${blendNanos/1000000}ms\n融合模式: ${blendMode.label} · 内存采样间隔 $sampleEvery 块\n内存采样 ${sampleNanos/1000000}ms ($sampleCount 次)\n首块 profiling ${profileNanos/1000000}ms（计入总耗时）\n首块实际 EP: $providerReport\n严格模式: $strict\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
+            "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\nSession: ${if(sessionHit) "复用" else "新建"} · 模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\nORT.run ${runNanos/1000000}ms · 首块 ${firstRunNanos/1000000}ms\n输入准备 ${prepareNanos/1000000}ms · 输出及融合 ${(copyNanos+blendNanos)/1000000}ms\n输出读取 ${copyNanos/1000000}ms · 分块融合 ${blendNanos/1000000}ms\n融合模式: ${blendMode.label} · 内存采样间隔 $sampleEvery 块\n内存采样 ${sampleNanos/1000000}ms ($sampleCount 次)\n首块 profiling ${profileNanos/1000000}ms（计入总耗时）\n${if(sessionHit) "复用 Session 的首次已验证 EP" else "首块实际 EP"}: $providerReport\n严格模式: $strict\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
     }
 }
