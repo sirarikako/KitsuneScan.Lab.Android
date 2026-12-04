@@ -81,7 +81,7 @@ jobs:
           LAB_PRIVATE_CONFIG: ${{ secrets.LAB_PRIVATE_CONFIG }}
         run: python scripts/private_delivery.py sign --out "$RUNNER_TEMP/kitsunelab.p12"
       - name: Build and unit tests
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+        run: bash scripts/gradle-network-retry.sh :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
       - name: Verify APK signing certificate
         run: |
           signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
@@ -132,7 +132,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: gradle --no-daemon -PlabEmulator=true :app:connectedDebugAndroidTest
+          script: bash scripts/gradle-network-retry.sh -PlabEmulator=true :app:connectedDebugAndroidTest
       - name: Upload instrumented test report
         if: always()
         uses: actions/upload-artifact@v4
