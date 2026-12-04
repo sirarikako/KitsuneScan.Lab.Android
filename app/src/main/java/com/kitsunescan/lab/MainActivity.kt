@@ -38,6 +38,8 @@ class MainActivity : Activity() {
     private lateinit var threads:Spinner
     private lateinit var backend:Spinner
     private lateinit var strict:CheckBox
+    private lateinit var probeButton:Button
+    private var lastReport=""
     private var backends=listOf(Backend.CPU,Backend.XNNPACK)
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
@@ -60,14 +62,15 @@ class MainActivity : Activity() {
         text("高斯局部窗口（11–151 奇数）"); window=number("101")
         text("二值化偏移"); offset=number("10")
         val libs=File(applicationInfo.nativeLibraryDir)
-        backends=listOf(Backend.CPU,Backend.XNNPACK)+listOf(Backend.GPU,Backend.NPU).filter {
-            File(libs,if(it==Backend.GPU)"libQnnGpu.so" else "libQnnHtp.so").isFile
-        }
+        val dspSetup=runCatching { Backend.configureDspPath(libs.absolutePath) }.exceptionOrNull()
+        backends=Backend.available(libs.absolutePath)
         text("推理后端（实际执行结果见日志）")
         backend=spinner(backends.map { it.label },0)
         strict=CheckBox(this).apply { text="严格禁止 CPU 回退（加速后端）"; layout.addView(this) }
         text("CPU / XNNPACK 线程"); threads=spinner(listOf("1","2","4","6","8"),2)
         text("QNN 库: GPU=${File(libs,"libQnnGpu.so").isFile} / HTP=${File(libs,"libQnnHtp.so").isFile}")
+        text("ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}"+(dspSetup?.let { "\nDSP 路径设置失败: ${it.message}" } ?: ""))
+        probeButton=button("测试所选后端（无需照片或模型）") { probe() }
         runButton=button("开始处理") { start() }
         cancelButton=button("取消（分块边界）") { cancelled.set(true) }
         saveButton=button("保存结果 PNG") {
@@ -75,7 +78,12 @@ class MainActivity : Activity() {
                 type="image/png"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_TITLE,"kitsunescan-result.png")
             },3)
         }
-        status=text("未选择模型及图片。无网络权限。")
+        status=text("未选择模型及图片。无网络权限。").apply { setTextIsSelectable(true) }
+        button("复制最近诊断日志") {
+            val clipboard=getSystemService(android.content.ClipboardManager::class.java)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("KitsuneScan Lab",lastReport.ifBlank { status.text.toString() }))
+            Toast.makeText(this,"已复制诊断",Toast.LENGTH_SHORT).show()
+        }
         text("原图")
         originalView=ImageView(this).apply { adjustViewBounds=true; maxHeight=800; layout.addView(this) }
         text("结果 / 诊断")
@@ -100,7 +108,7 @@ class MainActivity : Activity() {
     private fun controls(value:Boolean) {
         busy=value; modelButton.isEnabled=!value; encryptedButton.isEnabled=!value; imageButton.isEnabled=!value
         runButton.isEnabled=!value && model!=null && image!=null
-        cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null
+        cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null; probeButton.isEnabled=!value
         listOf(tile,edge,window,offset,threads,backend,strict).forEach { it.isEnabled=!value }
     }
     private fun pick(code:Int,type:String) {
@@ -158,6 +166,22 @@ class MainActivity : Activity() {
             } finally { password?.fill('\u0000') }
         }
     }
+    private fun probe() {
+        val selected=backends[backend.selectedItemPosition]
+        val cores=threads.selectedItem.toString().toInt()
+        controls(true); cancelButton.isEnabled=false
+        status.text="硬件探针运行中：${selected.label}"
+        executor.execute {
+            val since=BackendDiagnostics.timestamp()
+            val report=try {
+                val bytes=assets.open("backend-probe.b64").bufferedReader().use { android.util.Base64.decode(it.readText(),android.util.Base64.DEFAULT) }
+                BackendDiagnostics.probe(bytes,cacheDir,applicationInfo.nativeLibraryDir,selected,cores)
+            } catch(e:Exception) {
+                "硬件探针失败：${selected.label}\n${e.message}\n"+BackendDiagnostics.nativeLogs(since)
+            }
+            runOnUiThread { lastReport=report; status.text=report; controls(false) }
+        }
+    }
     private fun start() {
         val file=model ?: return; val uri=image ?: return
         val block=tile.selectedItem.toString().toInt()
@@ -173,6 +197,7 @@ class MainActivity : Activity() {
         cancelled.set(false); output=null; resultView.setImageDrawable(null); controls(true)
         status.text="读取图片…"
         executor.execute {
+            val since=BackendDiagnostics.timestamp()
             try {
                 val hash=java.security.MessageDigest.getInstance("SHA-256")
                 file.inputStream().use { src -> val b=ByteArray(65536); while(true) { val n=src.read(b); if(n<0)break; hash.update(b,0,n) } }
@@ -195,9 +220,13 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     output=r; resultView.setImageBitmap(r.result)
-                    status.text=r.log+"\n模型 SHA256: "+modelHash; controls(false)
+                    lastReport=r.log+"\n模型 SHA256: "+modelHash
+                    status.text=lastReport; controls(false)
                 }
-            } catch(e:Exception) { runOnUiThread { status.text="处理结束: ${e.message}"; controls(false) } }
+            } catch(e:Exception) {
+                val details="处理结束: ${e.message}"+if(chosen==Backend.GPU || chosen==Backend.NPU) "\n"+BackendDiagnostics.nativeLogs(since) else ""
+                runOnUiThread { lastReport=details; status.text=details; controls(false) }
+            }
             catch(e:OutOfMemoryError) { runOnUiThread { status.text="内存不足，请选择更小的图像/分块"; controls(false) } }
         }
     }

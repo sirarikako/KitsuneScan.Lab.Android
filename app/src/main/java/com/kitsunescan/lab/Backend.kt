@@ -1,6 +1,9 @@
 package com.kitsunescan.lab
 
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtLoggingLevel
+import android.system.Os
 import android.util.JsonReader
 import java.io.File
 
@@ -9,6 +12,28 @@ enum class Backend(val label:String, val ep:String) {
     XNNPACK("XNNPACK + CPU","XnnpackExecutionProvider"),
     GPU("QNN GPU（FP32模型）","QNNExecutionProvider"),
     NPU("QNN HTP（FP16计算实验）","QNNExecutionProvider");
+
+    companion object {
+        fun available(nativeLibraryDir:String):List<Backend> {
+            val registered=OrtEnvironment.getAvailableProviders().map { it.name }
+            return values().filter {
+                when(it) {
+                    CPU -> true
+                    XNNPACK -> registered.any { name -> name.equals("XNNPACK",true) }
+                    GPU,NPU -> registered.any { name -> name.equals("QNN",true) } &&
+                        File(nativeLibraryDir,if(it==GPU)"libQnnGpu.so" else "libQnnHtp.so").isFile
+                }
+            }
+        }
+        fun configureDspPath(nativeLibraryDir:String) {
+            if(!File(nativeLibraryDir,"libQnnHtp.so").isFile) return
+            val old=Os.getenv("ADSP_LIBRARY_PATH").orEmpty()
+            val dirs=(listOf(nativeLibraryDir)+old.split(';')+listOf(
+                "/odm/lib/rfsa/adsp","/vendor/lib/rfsa/adsp","/system/lib/rfsa/adsp","/system/vendor/lib/rfsa/adsp","/dsp"
+            )).filter { it.isNotBlank() }.distinct()
+            Os.setenv("ADSP_LIBRARY_PATH",dirs.joinToString(";"),true)
+        }
+    }
 
     fun configure(opt:OrtSession.SessionOptions, threads:Int, nativeLibraryDir:String, strict:Boolean) {
         opt.setInterOpNumThreads(1)
@@ -20,6 +45,9 @@ enum class Backend(val label:String, val ep:String) {
                 opt.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
             }
             GPU,NPU -> {
+                if(this==NPU) configureDspPath(nativeLibraryDir)
+                opt.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE)
+                opt.setSessionLogVerbosityLevel(1)
                 val lib=File(nativeLibraryDir,if(this==GPU)"libQnnGpu.so" else "libQnnHtp.so")
                 require(lib.isFile) { "${lib.name} 不存在；请使用包含此后端的 QNN APK" }
                 val config=mutableMapOf("backend_path" to lib.absolutePath)

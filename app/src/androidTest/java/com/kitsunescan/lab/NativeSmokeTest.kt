@@ -102,4 +102,12 @@ class NativeSmokeTest {
             catch(_:IllegalArgumentException) {}
         } finally { trace.delete() }
     }
+    @Test fun tinyProbeRunsOnCpu() {
+        val model=inst.targetContext.assets.open("backend-probe.b64").bufferedReader().use {
+            android.util.Base64.decode(it.readText(),android.util.Base64.DEFAULT)
+        }
+        val report=BackendDiagnostics.probe(model,inst.targetContext.cacheDir,inst.targetContext.applicationInfo.nativeLibraryDir,Backend.CPU,2)
+        assertTrue(report,report.contains("硬件探针通过"))
+        assertTrue(report,report.contains("CPUExecutionProvider"))
+    }
 }
