@@ -1,3 +1,7 @@
+## Android 引擎交付（整理分支）
+
+共享引擎位于 `:lib-android`，Lab App 仍保留原实验功能。跨仓 API、Maven、兼容及发布门禁见 [ENGINE_DELIVERY.md](docs/ENGINE_DELIVERY.md)。
+
 # KitsuneScan.Lab.Android
 
 STRnet2 Android 可行性验证工程，非正式扫描 App。
