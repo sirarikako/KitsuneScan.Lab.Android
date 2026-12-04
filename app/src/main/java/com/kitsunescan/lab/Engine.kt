@@ -20,7 +20,9 @@ object Engine {
     fun run(model: File, source: Bitmap, tile: Int, window: Int, offset: Int, threads: Int,
             cancelled: () -> Boolean, backend: Backend = Backend.CPU,
             nativeLibraryDir: String = "", strict: Boolean = false,
+            blendMode: BlendMode = BlendMode.NATIVE, sampleEvery: Int = 8,
             progress: (Int, Int) -> Unit): LabResult {
+        require(sampleEvery in listOf(1,8))
         val started = SystemClock.elapsedRealtime()
         val w = source.width
         val h = source.height
@@ -83,6 +85,7 @@ object Engine {
             opt.enableProfiling(File(profileDir,"run").absolutePath)
             env.createSession(model.absolutePath,opt).use { session ->
                 loadMs=SystemClock.elapsedRealtime()-loadStart
+                sample()
                 require(session.inputNames==setOf("image") && session.outputNames==setOf("restored","mask")) { "ONNX 输入/输出不符合实验契约" }
                 val shape=longArrayOf(1,3,tile.toLong(),tile.toLong())
                 require((session.inputInfo["image"]!!.info as TensorInfo).shape.contentEquals(shape)) { "模型尺寸与分块设置不匹配" }
@@ -115,12 +118,17 @@ object Engine {
                                 val r=result.get("restored").orElseThrow() as OnnxTensor
                                 val m=result.get("mask").orElseThrow() as OnnxTensor
                                 require(r.info.shape.contentEquals(shape) && m.info.shape.contentEquals(shape))
-                                // One bulk read per output, rather than millions of FloatBuffer.get(index) calls.
-                                r.floatBuffer.get(restored)
-                                m.floatBuffer.get(scores)
+                                val rf=r.floatBuffer; val mf=m.floatBuffer
+                                if(blendMode!=BlendMode.CLASSIC) {
+                                    rf.get(restored); mf.get(scores)
+                                }
                                 copyNanos+=SystemClock.elapsedRealtimeNanos()-copyStart
                                 val blendStart=SystemClock.elapsedRealtimeNanos()
-                                TileBlend.accumulate(band,restored,scores,weights,w,h,x,y,tile)
+                                when(blendMode) {
+                                    BlendMode.CLASSIC -> NativeBlend.classic(band,rf,mf,w,h,x,y,tile)
+                                    BlendMode.BULK -> TileBlend.accumulate(band,restored,scores,weights,w,h,x,y,tile)
+                                    BlendMode.NATIVE -> NativeBlend.accumulate(band,restored,scores,weights,w,h,x,y,tile)
+                                }
                                 blendNanos+=SystemClock.elapsedRealtimeNanos()-blendStart
                         }
                         if(!profileDone) {
@@ -132,12 +140,15 @@ object Engine {
                             profileDone=true
                             profileNanos+=SystemClock.elapsedRealtimeNanos()-profileStart
                         }
-                        done++; sample(); progress(done,total)
+                        done++; if(done==1 || done==total || done%sampleEvery==0) sample(); progress(done,total)
                     }
                     // Finalize rows that cannot be touched by the next tile row.
                     val finalizeStart=SystemClock.elapsedRealtimeNanos()
                     val next=y+step
                     val end=if(next>=h) h else next-margin
+                    if(blendMode==BlendMode.NATIVE) {
+                        NativeBlend.finish(band,pixels,maskPixels,w,y,max(0,y-margin),end)
+                    } else {
                     for(gy in max(0,y-margin) until end) for(gx in 0 until w) {
                         val b=((gy-y+margin)*w+gx)*5
                         val weight=band[b+4]
@@ -148,6 +159,7 @@ object Engine {
                         pixels[gy*w+gx]=(0xff shl 24) or (red shl 16) or (green shl 8) or blue
                         val s=Tiles.pixel(band[b+3]/weight)
                         maskPixels[gy*w+gx]=(0xff shl 24) or (s shl 16) or (s shl 8) or s
+                    }
                     }
                     if(next<h) {
                         val retained=2*margin*w*5
@@ -167,6 +179,6 @@ object Engine {
         sample()
         val totalMs=SystemClock.elapsedRealtime()-started
         return LabResult(result,pre,score,
-            "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\nORT.run ${runNanos/1000000}ms · 首块 ${firstRunNanos/1000000}ms\n输入准备 ${prepareNanos/1000000}ms · 输出及融合 ${(copyNanos+blendNanos)/1000000}ms\n输出读取 ${copyNanos/1000000}ms · 分块融合 ${blendNanos/1000000}ms\n内存采样 ${sampleNanos/1000000}ms ($sampleCount 次)\n首块 profiling ${profileNanos/1000000}ms（计入总耗时）\n首块实际 EP: $providerReport\n严格模式: $strict\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
+            "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\nORT.run ${runNanos/1000000}ms · 首块 ${firstRunNanos/1000000}ms\n输入准备 ${prepareNanos/1000000}ms · 输出及融合 ${(copyNanos+blendNanos)/1000000}ms\n输出读取 ${copyNanos/1000000}ms · 分块融合 ${blendNanos/1000000}ms\n融合模式: ${blendMode.label} · 内存采样间隔 $sampleEvery 块\n内存采样 ${sampleNanos/1000000}ms ($sampleCount 次)\n首块 profiling ${profileNanos/1000000}ms（计入总耗时）\n首块实际 EP: $providerReport\n严格模式: $strict\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
     }
 }

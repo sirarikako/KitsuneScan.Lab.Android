@@ -5,12 +5,14 @@ plugins {
 android {
     namespace = "com.kitsunescan.lab"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     defaultConfig {
         applicationId = "com.kitsunescan.lab"
         minSdk = 33
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.2-blend-performance"
+        versionCode = 5
+        versionName = "0.2.3-native-blend"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += if (providers.gradleProperty("labEmulator").orNull == "true") "x86_64" else "arm64-v8a" }
     }

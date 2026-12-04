@@ -38,6 +38,8 @@ class MainActivity : Activity() {
     private lateinit var threads:Spinner
     private lateinit var backend:Spinner
     private lateinit var strict:CheckBox
+    private lateinit var blend:Spinner
+    private lateinit var samples:Spinner
     private lateinit var probeButton:Button
     private var lastReport=""
     private var backends=listOf(Backend.CPU,Backend.XNNPACK)
@@ -53,7 +55,7 @@ class MainActivity : Activity() {
             setSelection(index); layout.addView(this)
         }
         fun number(s:String)=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
-        text("STRnet2 Android Lab · 性能实验 P1")
+        text("STRnet2 Android Lab · 0.2.3 原生融合实验")
         modelButton=button("导入 ONNX 模型") { pick(1,"application/octet-stream") }
         encryptedButton=button("导入加密模型 ZIP") { pick(4,"application/zip") }
         imageButton=button("选择图片") { pick(2,"image/*") }
@@ -67,6 +69,9 @@ class MainActivity : Activity() {
         text("推理后端（实际执行结果见日志）")
         backend=spinner(backends.map { it.label },0)
         strict=CheckBox(this).apply { text="严格禁止 CPU 回退（加速后端）"; layout.addView(this) }
+        text("融合实现（同模型同规则）")
+        blend=spinner(BlendMode.values().map { it.label },2)
+        text("内存采样间隔（块）"); samples=spinner(listOf("8","1"),0)
         text("CPU / XNNPACK 线程"); threads=spinner(listOf("1","2","4","6","8"),2)
         text("QNN 库: GPU=${File(libs,"libQnnGpu.so").isFile} / HTP=${File(libs,"libQnnHtp.so").isFile}")
         text("ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}"+(dspSetup?.let { "\nDSP 路径设置失败: ${it.message}" } ?: ""))
@@ -109,7 +114,7 @@ class MainActivity : Activity() {
         busy=value; modelButton.isEnabled=!value; encryptedButton.isEnabled=!value; imageButton.isEnabled=!value
         runButton.isEnabled=!value && model!=null && image!=null
         cancelButton.isEnabled=value; saveButton.isEnabled=!value && output!=null; probeButton.isEnabled=!value
-        listOf(tile,edge,window,offset,threads,backend,strict).forEach { it.isEnabled=!value }
+        listOf(tile,edge,window,offset,threads,backend,strict,blend,samples).forEach { it.isEnabled=!value }
     }
     private fun pick(code:Int,type:String) {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -194,6 +199,8 @@ class MainActivity : Activity() {
         val cores=threads.selectedItem.toString().toInt()
         val chosen=backends[backend.selectedItemPosition]
         val noFallback=strict.isChecked
+        val blendMode=BlendMode.values()[blend.selectedItemPosition]
+        val sampleEvery=samples.selectedItem.toString().toInt()
         cancelled.set(false); output=null; resultView.setImageDrawable(null); controls(true)
         status.text="读取图片…"
         executor.execute {
@@ -215,7 +222,7 @@ class MainActivity : Activity() {
                 android.graphics.Canvas(opaque).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(source,0f,0f,null) }
                 source.recycle()
                 runOnUiThread { originalView.setImageBitmap(opaque) }
-                val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback) { done,total ->
+                val r=Engine.run(file,opaque,block,win,off,cores,{cancelled.get()},chosen,applicationInfo.nativeLibraryDir,noFallback,blendMode,sampleEvery) { done,total ->
                     runOnUiThread { status.text="${chosen.label} 推理 $done / $total" }
                 }
                 runOnUiThread {
@@ -227,7 +234,8 @@ class MainActivity : Activity() {
                 val details="处理结束: ${e.message}"+if(chosen==Backend.GPU || chosen==Backend.NPU) "\n"+BackendDiagnostics.nativeLogs(since) else ""
                 runOnUiThread { lastReport=details; status.text=details; controls(false) }
             }
-            catch(e:OutOfMemoryError) { runOnUiThread { status.text="内存不足，请选择更小的图像/分块"; controls(false) } }
+            catch(e:OutOfMemoryError) { runOnUiThread { lastReport="内存不足，请选择更小的图像/分块"; status.text=lastReport; controls(false) } }
+            catch(e:LinkageError) { runOnUiThread { lastReport="原生库加载失败: ${e.message}"; status.text=lastReport; controls(false) } }
         }
     }
     override fun onDestroy() { cancelled.set(true); executor.shutdown(); super.onDestroy() }

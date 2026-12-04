@@ -110,4 +110,34 @@ class NativeSmokeTest {
         assertTrue(report,report.contains("硬件探针通过"))
         assertTrue(report,report.contains("CPUExecutionProvider"))
     }
+    @Test fun nativeAndClassicWholePageMatchExactly() {
+        for(tile in listOf(256,512)) {
+            val model=file("strnet2-$tile.onnx")
+            try {
+                val source=bitmap("$tile-source.png")
+                val classic=Engine.run(model,source,tile,101,10,2,{false},blendMode=BlendMode.CLASSIC,sampleEvery=1){_,_->}
+                val bulk=Engine.run(model,source,tile,101,10,2,{false},blendMode=BlendMode.BULK){_,_->}
+                val native=Engine.run(model,source,tile,101,10,2,{false},blendMode=BlendMode.NATIVE){_,_->}
+                for(actual in listOf(bulk,native)) {
+                    assertPixels(classic.result,actual.result,0)
+                    assertPixels(classic.score,actual.score,0)
+                }
+            } finally { model.delete() }
+        }
+    }
+    @Test fun nativeAccumulationMatchesKotlinExactly() {
+        val tile=256
+        val rows=Tiles.step(tile)+2*Tiles.MARGIN
+        val w=177; val h=165
+        val weights=FloatArray(rows){Tiles.weight(it,Tiles.step(tile))}
+        val random=kotlin.random.Random(887)
+        val rgb=FloatArray(3*tile*tile){random.nextFloat()*1.2f-.1f}
+        val score=FloatArray(rgb.size){random.nextFloat()*1.2f-.1f}
+        val a=FloatArray(w*rows*5); val b=FloatArray(a.size)
+        for(x in listOf(0,128)) {
+            TileBlend.accumulate(a,rgb,score,weights,w,h,x,0,tile)
+            NativeBlend.accumulate(b,rgb,score,weights,w,h,x,0,tile)
+        }
+        assertArrayEquals(a,b,0f)
+    }
 }
