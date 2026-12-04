@@ -46,3 +46,6 @@ STRnet2 Android 可行性验证工程，非正式扫描 App。
 
 ### CI 下载稳定性
 Android CI 优先使用 Google Cloud 托管 Maven Central 镜像，保留原 Maven Central / Google Maven / Plugin Portal，依赖版本不变；本地默认不启用镜像。Standard/QNN 矩阵串行，减少同一时段下载压力；同仓库 PR 允许 Gradle 缓存写入（GitHub PR scope），fork PR 保持只读。原有限次 429 重试与全部编译/测试/签名检查仍保留。签名私钥仅在 RUNNER_TEMP 中，不在 Gradle 缓存目录。
+
+### P1 0.2.2：融合热路径
+S25 实测 QNN GPU 3000×4000、512、88块，总计56753ms，ORT.run 23811ms，输出及融合26537ms，首块 QNN EP 1次247ms。优化输出：复用两个 FloatArray、批量读取张量、预计算融合权重、连续索引与展开 RGB 累加，保持原有浮点计算顺序与舍入。新增与旧循环逐元素零误差单元测试，保留 PC 合成参考及真机探针。分别计时输出读取、融合、内存采样；采样频率不变，便于比较。实际提速需真机测量。仍使用原 FP32 模型、原始分辨率与全部分块，不量化、不跳块。

@@ -31,12 +31,16 @@ object Engine {
         val halo = Tiles.HALO
         fun check() { if (cancelled()) throw CancellationException("已取消") }
         var peakJava=0L; var peakNative=0L; var peakPss=0L
+        var sampleNanos=0L; var sampleCount=0
         fun sample() {
+            val sampleStart=SystemClock.elapsedRealtimeNanos()
             val rt=Runtime.getRuntime()
             peakJava=max(peakJava,rt.totalMemory()-rt.freeMemory())
             peakNative=max(peakNative,Debug.getNativeHeapAllocatedSize())
             val info=Debug.MemoryInfo(); Debug.getMemoryInfo(info)
             peakPss=max(peakPss,info.totalPss.toLong()*1024)
+            sampleNanos+=SystemClock.elapsedRealtimeNanos()-sampleStart
+            sampleCount++
         }
         check()
         require(OpenCVLoader.initLocal()) { "OpenCV 初始化失败" }
@@ -58,7 +62,7 @@ object Engine {
         val env=OrtEnvironment.getEnvironment()
         val loadStart=SystemClock.elapsedRealtime()
         var loadMs=0L; var inferMs=0L
-        var runNanos=0L; var prepareNanos=0L; var blendNanos=0L; var profileNanos=0L
+        var runNanos=0L; var prepareNanos=0L; var copyNanos=0L; var blendNanos=0L; var profileNanos=0L
         var firstRunNanos=0L; var providerReport="未验证"
         var profileDone=false
         val pixels=IntArray(n); val maskPixels=IntArray(n)
@@ -66,6 +70,9 @@ object Engine {
         val bandHeight=step+2*margin
         val band=FloatArray(w*bandHeight*5)
         val patch=FloatArray(3*tile*tile)
+        val restored=FloatArray(patch.size)
+        val scores=FloatArray(patch.size)
+        val weights=FloatArray(bandHeight){ Tiles.weight(it,step) }
         val direct=ByteBuffer.allocateDirect(patch.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         val total=Tiles.count(w,h,tile)
         var done=0
@@ -104,25 +111,16 @@ object Engine {
                                 val duration=SystemClock.elapsedRealtimeNanos()-runStart
                                 runNanos+=duration
                                 if(done==0) firstRunNanos=duration
-                                val blendStart=SystemClock.elapsedRealtimeNanos()
+                                val copyStart=SystemClock.elapsedRealtimeNanos()
                                 val r=result.get("restored").orElseThrow() as OnnxTensor
                                 val m=result.get("mask").orElseThrow() as OnnxTensor
                                 require(r.info.shape.contentEquals(shape) && m.info.shape.contentEquals(shape))
-                                val rf=r.floatBuffer; val mf=m.floatBuffer
-                                for(gy in max(0,y-margin) until min(h,y+step+margin)) {
-                                    val iy=gy-y+halo; val by=gy-y+margin
-                                    val wy=Tiles.weight(by,step)
-                                    for(gx in max(0,x-margin) until min(w,x+step+margin)) {
-                                        val ix=gx-x+halo; val p=iy*tile+ix
-                                        val weight=wy*Tiles.weight(gx-x+margin,step)
-                                        val b=(by*w+gx)*5
-                                        for(c in 0..2) band[b+c]+=Tiles.pixel(rf.get(p+c*area))*weight
-                                        val score=(mf.get(p)+mf.get(p+area)+mf.get(p+2*area))/3f
-                                        require(score.isFinite()) { "非有限分数" }
-                                        band[b+3]+=score.coerceIn(0f,1f)*weight
-                                        band[b+4]+=weight
-                                    }
-                                }
+                                // One bulk read per output, rather than millions of FloatBuffer.get(index) calls.
+                                r.floatBuffer.get(restored)
+                                m.floatBuffer.get(scores)
+                                copyNanos+=SystemClock.elapsedRealtimeNanos()-copyStart
+                                val blendStart=SystemClock.elapsedRealtimeNanos()
+                                TileBlend.accumulate(band,restored,scores,weights,w,h,x,y,tile)
                                 blendNanos+=SystemClock.elapsedRealtimeNanos()-blendStart
                         }
                         if(!profileDone) {
@@ -144,8 +142,10 @@ object Engine {
                         val b=((gy-y+margin)*w+gx)*5
                         val weight=band[b+4]
                         require(weight>0)
-                        fun channel(c:Int)=Math.rint((band[b+c]/weight).toDouble()).toInt().coerceIn(0,255)
-                        pixels[gy*w+gx]=(0xff shl 24) or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
+                        val red=Math.rint((band[b]/weight).toDouble()).toInt().coerceIn(0,255)
+                        val green=Math.rint((band[b+1]/weight).toDouble()).toInt().coerceIn(0,255)
+                        val blue=Math.rint((band[b+2]/weight).toDouble()).toInt().coerceIn(0,255)
+                        pixels[gy*w+gx]=(0xff shl 24) or (red shl 16) or (green shl 8) or blue
                         val s=Tiles.pixel(band[b+3]/weight)
                         maskPixels[gy*w+gx]=(0xff shl 24) or (s shl 16) or (s shl 8) or s
                     }
@@ -167,6 +167,6 @@ object Engine {
         sample()
         val totalMs=SystemClock.elapsedRealtime()-started
         return LabResult(result,pre,score,
-            "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\nORT.run ${runNanos/1000000}ms · 首块 ${firstRunNanos/1000000}ms\n输入准备 ${prepareNanos/1000000}ms · 输出及融合 ${blendNanos/1000000}ms\n首块 profiling ${profileNanos/1000000}ms（计入总耗时）\n首块实际 EP: $providerReport\n严格模式: $strict\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
+            "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\nORT.run ${runNanos/1000000}ms · 首块 ${firstRunNanos/1000000}ms\n输入准备 ${prepareNanos/1000000}ms · 输出及融合 ${(copyNanos+blendNanos)/1000000}ms\n输出读取 ${copyNanos/1000000}ms · 分块融合 ${blendNanos/1000000}ms\n内存采样 ${sampleNanos/1000000}ms ($sampleCount 次)\n首块 profiling ${profileNanos/1000000}ms（计入总耗时）\n首块实际 EP: $providerReport\n严格模式: $strict\n采样峰值 Java ${peakJava/1048576}MiB / Native ${peakNative/1048576}MiB / PSS ${peakPss/1048576}MiB\n${android.os.Build.MODEL} Android ${android.os.Build.VERSION.RELEASE}")
     }
 }
