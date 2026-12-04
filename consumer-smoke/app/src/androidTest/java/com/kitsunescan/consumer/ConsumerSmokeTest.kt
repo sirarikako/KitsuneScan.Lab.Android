@@ -15,9 +15,13 @@ class ConsumerSmokeTest {
         inst.context.assets.open("generated/strnet2-256.onnx").use { input -> model.outputStream().use { input.copyTo(it) } }
         val sha=MessageDigest.getInstance("SHA-256").digest(model.readBytes()).joinToString("") { "%02x".format(it) }
         val source=inst.context.assets.open("generated/256-source.png").use { BitmapFactory.decodeStream(it) }
-        val result=SmokeHarness.run(model,sha,source)
-        assertEquals(source.width,result.width)
-        assertEquals(source.height,result.height)
-        result.recycle();source.recycle();model.delete()
+        try {
+            for(scale in listOf(1.0,1.5,2.0,2.5)) {
+                val result=SmokeHarness.run(model,sha,source,scale)
+                assertEquals(source.width,result.width)
+                assertEquals(source.height,result.height)
+                result.recycle()
+            }
+        } finally { source.recycle();model.delete() }
     }
 }

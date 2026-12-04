@@ -17,9 +17,10 @@ class DiagnosticExport(
     private val metadata=JSONObject(parameters.toString()).apply {
         put("schema_version",1)
         put("engine_id",EngineIdentity.ID); put("engine_version",EngineIdentity.version)
-        put("pipeline_version",JSONObject.NULL); put("experimental",EngineIdentity.experimental)
+        put("pipeline_version",JSONObject.NULL); put("pipeline_variant",EngineIdentity.pipelineVariant); put("experimental",EngineIdentity.experimental)
         result.execution?.let { execution ->
-            put("requested_backend",execution.requestedBackend.name)
+            put("requested_backend",execution.request.name); put("actual_backend",execution.actualBackend.name)
+            put("mixed_execution",execution.mixedExecution); put("fallback_reason",execution.wholeRunFallbackReason ?: JSONObject.NULL)
             put("verification_scope",execution.verificationScope); put("fallback_occurred",execution.fallbackOccurred)
             put("actual_providers",JSONObject().apply { execution.actualProviders.forEach { (name,stats) ->
                 put(name,JSONObject().put("calls",stats.calls).put("micros",stats.micros))

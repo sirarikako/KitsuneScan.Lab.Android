@@ -59,6 +59,8 @@ enum class Backend(val label:String, val ep:String) {
     }
 }
 
+class BackendVerificationException(message:String):IllegalArgumentException(message)
+
 data class ProviderStats(val calls:Int,val micros:Long)
 data class ProviderTrace(val providers:Map<String,ProviderStats>) {
     fun describe():String = if(providers.isEmpty()) "无可用算子记录" else
@@ -66,12 +68,10 @@ data class ProviderTrace(val providers:Map<String,ProviderStats>) {
             "${it.key}: ${it.value.calls}次, ${it.value.micros/1000}ms"
         }
     fun requireBackend(backend:Backend,strict:Boolean) {
-        require(providers.keys.any { it.equals(backend.ep,ignoreCase=true) }) {
-            "所选后端未执行任何已记录算子：${backend.label}；实际 ${describe()}"
-        }
-        if(strict && backend!=Backend.CPU) require(providers.keys.none { it.equals("CPUExecutionProvider",true) }) {
-            "严格模式禁止 CPU 回退：${describe()}"
-        }
+        if(providers.keys.none { it.equals(backend.ep,ignoreCase=true) })
+            throw BackendVerificationException("所选后端未执行任何已记录算子：${backend.label}；实际 ${describe()}")
+        if(strict && backend!=Backend.CPU && providers.keys.any { it.equals("CPUExecutionProvider",true) })
+            throw BackendVerificationException("严格模式禁止 CPU 回退：${describe()}")
     }
     companion object {
         // ORT trace contains Node kernel_time events; count executed events, not graph operator coverage.

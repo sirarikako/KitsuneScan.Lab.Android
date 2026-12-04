@@ -27,12 +27,14 @@ class SessionCache : AutoCloseable {
         }
     }
     private var current:Entry?=null
+    private var active=false
     val hasVerifiedSession:Boolean get()=current?.verifiedTrace!=null
 
     /** Cache hits require an already verified session and exactly the same configuration. */
     @Synchronized
     fun <T> useSession(model:File,identity:String,tile:Int,threads:Int,backend:Backend,
                        libDir:String,strict:Boolean,block:(Entry,Boolean)->T):T {
+        check(!active) { "Session callback must not reenter" }
         require(model.isFile)
         val key=Key(model.canonicalPath,identity,model.length(),model.lastModified(),tile,threads,backend,libDir,strict)
         val previous=current
@@ -60,17 +62,20 @@ class SessionCache : AutoCloseable {
                 throw t
             }
         }
+        active=true
         try {
             val result=block(checkNotNull(current),hit)
             check(hasVerifiedSession) { "Session 未通过实际后端验证" }
             return result
         } catch(t:Throwable) {
+            active=false
             close()
             throw t
-        }
+        } finally { active=false }
     }
     @Synchronized
     override fun close() {
+        check(!active) { "Cannot release active session" }
         val entry=current
         current=null
         entry?.close()
