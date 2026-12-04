@@ -1,0 +1,5 @@
+# QNN 1.23.2 / 2.37.1 授权核查 — 未批准发布
+2026-12-04。证据：ORT [exact POM](https://central.sonatype.com/artifact/com.microsoft.onnxruntime/onnxruntime-android-qnn/1.23.2) 声明 MIT，并依赖 com.qualcomm.qti:qnn-runtime:2.37.1；MIT 不覆盖 Qualcomm 二进制。相邻版本 [2.37.0 POM](https://central.sonatype.com/artifact/com.qualcomm.qti/qnn-runtime/2.37.0) 指向 Qualcomm AI Model Hub License。实际 2.37.1 POM/AAR 与 NOTICE 尚未下载核实（网络不可达），不得将相邻版本推断为确定授权。CI 脚本 audit_runtime.py 可记录实际解析制品 SHA、Native 文件与 NOTICE 清单；须人工阅读具体包内条款。
+[Qualcomm AI Model Hub License PDF](https://apigwx-aws.qualcomm.com/qsc/public/v1/api/download/software/licenses/ai_model_hub/v1/LICENSE.pdf) §1 条件许可开发/演示/基准测试及应用内目标码分发，不许可独立再分发；§2(c) 限制包括教育和职业培训，§2(b) 要求保留声明。若此条款适用于确切运行时，个人身份并不能豁免用途限制；通用扫描与试卷复习用途是否落入限制须获得 Qualcomm 明确解释。不能用更晚的 Responsible AI License 替代包实际条款。
+推荐 CPU / QNN 两种坐标、共享源码；QNN 依赖官方 Maven，不嵌入 Qualcomm 库到自有 AAR。CPU 兼容制品不意味着放弃 QNN；QNN 正式制品、APK 分发及教育用途批准前保持门禁。STRnet2 源码/权重授权单独核查，不捆绑。
+未决：确切 POM、AAR 内 LICENSE/NOTICE 内容与版本、适用协议、教育用途书面澄清、实际 APK 合规、HTP 真机验收及完整依赖 C++ ABI 审核。禁止正式发布 QNN。

@@ -44,18 +44,20 @@ jobs:
           find build/engine-maven -type f \( -name '*.aar' -o -name '*.pom' \) -exec sha256sum {} \; > engine-sha256.txt
       - name: Generate synthetic model and fixture
         run: |
-          git clone https://github.com/sirarikako/KitsuneScan.Lab.git pc-lab
-          git -C pc-lab checkout --detach 9ac9ba678699fa12810faa092a20c0b9a1369ae8
           python -m pip install numpy==1.26.4 Pillow==11.3.0 opencv-python-headless==4.11.0.86 onnx==1.16.2 pyzipper==0.3.6
-          python scripts/synthetic_fixtures.py --pc pc-lab --out consumer-smoke/app/src/androidTest/assets/generated
+          python scripts/synthetic_fixtures.py --out consumer-smoke/app/src/androidTest/assets/generated
+      - name: Inspect resolved runtime provenance
+        run: |
+          bash scripts/gradle-network-retry.sh -p consumer-smoke -PengineVersion="$ENGINE_VERSION" :app:dependencies --configuration releaseRuntimeClasspath > runtime-dependencies.txt
+          python scripts/audit_runtime.py "$HOME/.gradle/caches/modules-2/files-2.1" > runtime-evidence.json
       - name: Validate consumer ARM64 release binary
         run: |
-          gradle -p consumer-smoke -PengineVersion="$ENGINE_VERSION" -Parm64=true :app:assembleRelease
+          bash scripts/gradle-network-retry.sh -p consumer-smoke -PengineVersion="$ENGINE_VERSION" -Parm64=true :app:assembleRelease
           python scripts/verify_native.py consumer-smoke/app/build/outputs/apk/release/app-release.apk
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 consumer-smoke/app/build/outputs/apk/release/app-release.apk
       - name: Validate consumer x86_64 release binary
         run: |
-          gradle -p consumer-smoke -PengineVersion="$ENGINE_VERSION" :app:assembleRelease
+          bash scripts/gradle-network-retry.sh -p consumer-smoke -PengineVersion="$ENGINE_VERSION" :app:assembleRelease
           python scripts/verify_native.py consumer-smoke/app/build/outputs/apk/release/app-release.apk
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 consumer-smoke/app/build/outputs/apk/release/app-release.apk
       - name: Enable KVM
@@ -70,13 +72,15 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: gradle -p consumer-smoke -PengineVersion="$ENGINE_VERSION" :app:connectedReleaseAndroidTest
+          script: bash scripts/gradle-network-retry.sh -p consumer-smoke -PengineVersion="$ENGINE_VERSION" :app:connectedReleaseAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: staged-engine-maven
           path: |
             build/engine-maven/
             engine-sha256.txt
+            runtime-dependencies.txt
+            runtime-evidence.json
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: consumer

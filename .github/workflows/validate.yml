@@ -157,12 +157,10 @@ jobs:
           command -v sdkmanager
           test -f "$ANDROID_HOME/ndk/27.2.12479018/source.properties"
           "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --version
-      - name: Generate synthetic ONNX and PC-reference fixtures
+      - name: Generate independent synthetic ONNX and reference fixtures
         run: |
-          git clone https://github.com/sirarikako/KitsuneScan.Lab.git pc-lab
-          git -C pc-lab checkout --detach 9ac9ba678699fa12810faa092a20c0b9a1369ae8
           python -m pip install numpy==1.26.4 Pillow==11.3.0 opencv-python-headless==4.11.0.86 onnx==1.16.2 pyzipper==0.3.6
-          python scripts/synthetic_fixtures.py --pc pc-lab --out app/src/androidTest/assets/generated
+          python scripts/synthetic_fixtures.py --out app/src/androidTest/assets/generated
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
