@@ -21,7 +21,8 @@ android {
     packaging { jniLibs.pickFirsts += "**/libc++_shared.so" }
 }
 dependencies {
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.1")
+    // 1.20.1 was not published for Android; 1.22.0 also addresses ARM64 16 KiB alignment.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("org.opencv:opencv:4.11.0")
     testImplementation("junit:junit:4.13.2")
 }
