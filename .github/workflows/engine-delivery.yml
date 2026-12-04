@@ -7,35 +7,7 @@ on:
         description: Version to stage and verify
         default: 0.1.0-dev
         required: true
-      main-baseline:
-    needs: consumer
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      ENGINE_VERSION: ${{ inputs.engine_version || '0.1.0-dev' }}
-      LAB_MAVEN_MIRROR: 'true'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: staged-engine-maven
-          path: .
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.9.2'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-37.1 build-tools;37.0.0'
-      - name: Build with KitsuneScan toolchain
-        run: |
-          bash scripts/gradle-network-retry.sh -p consumer-main-baseline -PengineVersion="$ENGINE_VERSION" :app:assembleRelease
-          python scripts/verify_native.py consumer-main-baseline/app/build/outputs/apk/release/app-release.apk
-          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 -v 4 consumer-main-baseline/app/build/outputs/apk/release/app-release.apk
-  publish:
+      publish:
         description: Publish verified CPU package (requires owner approval)
         type: boolean
         default: false
@@ -77,8 +49,9 @@ jobs:
           python scripts/synthetic_fixtures.py --out consumer-smoke/app/src/androidTest/assets/generated
       - name: Inspect resolved runtime provenance
         run: |
-          bash scripts/gradle-network-retry.sh -p consumer-smoke -PengineVersion="$ENGINE_VERSION" :app:dependencies --configuration releaseRuntimeClasspath > runtime-dependencies.txt
-          python scripts/audit_runtime.py "$HOME/.gradle/caches/modules-2/files-2.1" > runtime-evidence.json
+          bash scripts/gradle-network-retry.sh -p consumer-smoke -PengineVersion="$ENGINE_VERSION" :app:writeRuntimeArtifacts
+          python scripts/audit_runtime.py "$HOME/.gradle/caches/modules-2/files-2.1" --resolved consumer-smoke/app/build/runtime-artifacts.tsv --variant cpu > runtime-evidence.json
+          cp consumer-smoke/app/build/runtime-artifacts.tsv runtime-dependencies.txt
       - name: Validate consumer ARM64 release binary
         run: |
           bash scripts/gradle-network-retry.sh -p consumer-smoke -PengineVersion="$ENGINE_VERSION" -Parm64=true :app:assembleRelease
@@ -111,6 +84,69 @@ jobs:
             engine-source-commit.txt
             runtime-dependencies.txt
             runtime-evidence.json
+  qnn-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ENGINE_VERSION: ${{ inputs.engine_version || '0.1.0-dev' }}
+      LAB_MAVEN_MIRROR: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Stage QNN candidate locally (never publish)
+        run: |
+          bash scripts/gradle-network-retry.sh -PlabQnn=true -PengineVersion="$ENGINE_VERSION" :lib-android:publishReleasePublicationToStagingRepository
+          python scripts/verify_native.py lib-android/build/outputs/aar/lib-android-release.aar
+      - name: Verify QNN Maven consumer ARM64 binary and resolved dependencies
+        run: |
+          bash scripts/gradle-network-retry.sh -p consumer-smoke -PconsumerQnn=true -Parm64=true -PengineVersion="$ENGINE_VERSION" :app:assembleRelease :app:writeRuntimeArtifacts
+          python scripts/audit_runtime.py "$HOME/.gradle/caches/modules-2/files-2.1" --resolved consumer-smoke/app/build/runtime-artifacts.tsv --variant qnn > qnn-runtime-evidence.json
+          python scripts/verify_native.py --experimental-qnn-dsp consumer-smoke/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 consumer-smoke/app/build/outputs/apk/release/app-release.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qnn-candidate-runtime-evidence
+          path: qnn-runtime-evidence.json
+          if-no-files-found: warn
+  main-baseline:
+    needs: consumer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ENGINE_VERSION: ${{ inputs.engine_version || '0.1.0-dev' }}
+      LAB_MAVEN_MIRROR: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-engine-maven
+          path: .
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.2'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.1 build-tools;37.0.0'
+      - name: Build with KitsuneScan toolchain
+        run: |
+          bash scripts/gradle-network-retry.sh -p consumer-main-baseline -PengineVersion="$ENGINE_VERSION" :app:assembleRelease
+          python scripts/verify_native.py consumer-main-baseline/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 -v 4 consumer-main-baseline/app/build/outputs/apk/release/app-release.apk
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: [consumer, main-baseline]

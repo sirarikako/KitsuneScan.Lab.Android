@@ -19,7 +19,7 @@ class RestorationContractTest {
         inst.context.assets.open("generated/strnet2-256.onnx").use { input -> path.outputStream().use { input.copyTo(it) } }
         val hash=MessageDigest.getInstance("SHA-256").digest(path.readBytes()).joinToString("") { "%02x".format(it) }
         val model=ModelPackage("synthetic","1",hash,path,256)
-        val engine=AndroidRestorationEngine(idleTimeoutMs=200)
+        val engine=AndroidRestorationEngine(idleTimeoutMs=2000)
         val runtime=RuntimeConfig(threads=2,diagnostics=true)
         fun dispose(out:RestorationOutput) {
             listOfNotNull(out.images.result,out.inferenceResult,out.images.preprocessed,out.images.score).distinct().forEach { it.recycle() }
@@ -55,6 +55,12 @@ class RestorationContractTest {
             assertFalse(engine.hasCachedSession())
             val changed=engine.restore(model,source,ProcessingProfile(),runtime.copy(threads=1))
             assertFalse(changed.images.sessionHit); dispose(changed)
+            val other=File(path.parentFile,"contract-copy.onnx")
+            try {
+                path.copyTo(other,overwrite=true)
+                val switched=engine.restore(model.copy(id="other",file=other),source,ProcessingProfile(),runtime.copy(threads=1))
+                assertFalse(switched.images.sessionHit); dispose(switched)
+            } finally { engine.releaseSession(); other.delete() }
             assertFalse(source.isRecycled)
         } finally { engine.close(); path.delete(); source.recycle() }
     }

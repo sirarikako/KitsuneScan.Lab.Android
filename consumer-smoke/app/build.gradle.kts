@@ -32,3 +32,13 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
 }
+
+tasks.register("writeRuntimeArtifacts") {
+    doLast {
+        val output = layout.buildDirectory.file("runtime-artifacts.tsv").get().asFile
+        output.parentFile.mkdirs()
+        output.writeText(configurations.getByName("releaseRuntimeClasspath").resolvedConfiguration.resolvedArtifacts
+            .sortedBy { it.moduleVersion.id.toString() }
+            .joinToString("\n") { "${it.moduleVersion.id}\t${it.file.absolutePath}" } + "\n")
+    }
+}

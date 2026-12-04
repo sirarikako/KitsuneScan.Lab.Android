@@ -62,8 +62,6 @@ if __name__ == "__main__":
     p.add_argument("--experimental-qnn-dsp", action="store_true")
     p.add_argument("archives", nargs="+")
     args = p.parse_args()
-    if args.experimental_qnn_dsp and not args.report_only:
-        p.error("DSP exception is only permitted for experimental QNN reports")
     errors = [err for path in args.archives for err in verify(path, args.experimental_qnn_dsp)]
     for e in errors:
         print("FAIL:", e, file=sys.stderr)

@@ -14,7 +14,7 @@ L1 输入是几何校正后的原尺寸不透明图像。正式 L2 images.result
 
 ## ABI、依赖与 Native
 标准 ORT 1.22.0、Android OpenCV 4.12.0（PC 对照仍为 4.11.0），JVM 17、Kotlin 2.0.21、minSdk 33。CPU AAR 同时提供 arm64-v8a/x86_64 自研 JNI；生产 APK 可仅保留 arm64-v8a。Lab QNN 构建仍用 ORT QNN 1.23.2，仅 arm64-v8a；两套 ORT 不得同时解析，QNN 未确认再分发许可不得发布到 Packages。
-QNN 当前通过 nativeLibraryDir 查找物理文件，消费端若未来启用须配置 jniLibs.useLegacyPackaging=true 并验证路径。CPU Lab 与独立消费者不使用 libc++_shared.so pickFirst，存在重复来源必须显式解决。QNN 实验同样不使用 pickFirst；如重复来源导致失败须解析实际依赖再解决，不可作为正式交付依据。仅实验 QNN 报告识别已知 Hexagon DSP skeleton，正式 CPU 门禁不得豁免任何宿主 ELF。
+QNN 当前通过 nativeLibraryDir 查找物理文件，消费端若未来启用须配置 jniLibs.useLegacyPackaging=true 并验证路径。CPU Lab 与独立消费者不使用 libc++_shared.so pickFirst，存在重复来源必须显式解决。QNN 实验同样不使用 pickFirst；如重复来源导致失败须解析实际依赖再解决，不可作为正式交付依据。QNN 候选校验只识别已知 Hexagon DSP skeleton，所有 Android 宿主 ELF 仍严格验收；CPU 门禁不豁免任何库。
 NDK r27 开启 flexible page sizes；发布门禁检查 AAR 与最终 APK 的所有 ELF PT_LOAD 对齐及适用的 ZIP 16KB 对齐。consumer-rules.pro 保留 JNI，独立消费者 release 启用 R8 并真实运行合成 ONNX 推理。
 
 ## 16 KB 缺陷修正依据
@@ -49,3 +49,5 @@ ARM64 real-device acceptance: passed
 
 ## V0.2.1 后续验收
 独立消费者包含旧工具链实际 R8 ONNX 测试及主仓 AGP 9.5.3、Gradle 9.9.2、Kotlin 2.4.21、JDK21、SDK37.1、minSdk36 Release 构建。CI 产物包含源提交、SHA 和已解析 Maven 依赖清单。QNN 许可见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)。PC 实验及私有加密权重交付仅在可选手动 workflow，非正式门禁。
+
+QNN 候选 Maven 制品在 CI 本地 staging 验证，不发布；实际解析 AAR/POM/NOTICE 哈希及 C++ 来源记录作为证据，发现重复 C++ 或 ORT 版本不符直接失败。实际权利审查仍未通过。

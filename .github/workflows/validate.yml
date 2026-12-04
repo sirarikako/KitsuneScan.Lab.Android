@@ -59,8 +59,11 @@ jobs:
           fi
       - name: Record actual runtime dependencies and artifact notices
         run: |
-          bash scripts/gradle-network-retry.sh -PlabQnn=${{ matrix.runtime == 'qnn' }} :app:dependencies --configuration debugRuntimeClasspath > runtime-dependencies.txt
-          python scripts/audit_runtime.py "$HOME/.gradle/caches/modules-2/files-2.1" > runtime-evidence.json
+          bash scripts/gradle-network-retry.sh -PlabQnn=${{ matrix.runtime == 'qnn' }} :app:writeRuntimeArtifacts
+          variant=cpu
+          if [ "${{ matrix.runtime }}" = qnn ]; then variant=qnn; fi
+          python scripts/audit_runtime.py "$HOME/.gradle/caches/modules-2/files-2.1" --resolved app/build/runtime-artifacts.tsv --variant "$variant" > runtime-evidence.json
+          cp app/build/runtime-artifacts.tsv runtime-dependencies.txt
       - uses: actions/upload-artifact@v4
         with:
           name: native-runtime-evidence-${{ matrix.runtime }}
@@ -71,7 +74,7 @@ jobs:
         run: |
           python scripts/test_verify_native.py
           if [ "${{ matrix.runtime }}" = qnn ]; then
-            python scripts/verify_native.py --report-only --experimental-qnn-dsp app/build/outputs/apk/debug/app-debug.apk
+            python scripts/verify_native.py --experimental-qnn-dsp app/build/outputs/apk/debug/app-debug.apk
           else
             python scripts/verify_native.py app/build/outputs/apk/debug/app-debug.apk
           fi
