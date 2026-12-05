@@ -100,11 +100,11 @@ jobs:
           LAB_PRIVATE_CONFIG: ${{ secrets.LAB_PRIVATE_CONFIG }}
         run: python scripts/private_delivery.py sign --out "$RUNNER_TEMP/kitsunelab.p12"
       - name: Build and unit tests
-        run: bash scripts/gradle-network-retry.sh -PlabQnn=${{ matrix.runtime == 'qnn' }} :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+        run: bash scripts/gradle-network-retry.sh -PlabQnn=${{ matrix.runtime == 'qnn' }} :engine-android:testDebugUnitTest :engine-android:lintDebug :lab-tools:testDebugUnitTest :lab-tools:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
       - name: Inspect packaged ARM64 native libraries
         run: |
           unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep '^lib/arm64-v8a/'
-          unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -Fx 'lib/arm64-v8a/liblab_blend.so'
+          unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -Fx 'lib/arm64-v8a/librestoration_blend.so'
           if [ "${{ matrix.runtime }}" = qnn ]; then
             unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -E '^lib/arm64-v8a/libQnn(Gpu|Htp)[.]so$'
           fi
