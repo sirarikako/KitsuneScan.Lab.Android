@@ -48,6 +48,7 @@ internal object Engine {
         sessionCache: SessionCache? = null,
         modelIdentity: String = "",
         diagnostics: Boolean = true,
+        profileCacheDir: File? = null,
         progress: (Int, Int) -> Unit
     ): RawEngineRun {
         require(sampleEvery in listOf(1, 8))
@@ -145,7 +146,16 @@ internal object Engine {
             sample()
             val env = OrtEnvironment.getEnvironment()
             val loadStart = SystemClock.elapsedRealtime()
-            cache.useSession(model, modelIdentity, tile, threads, backend, nativeLibraryDir, strict) { entry, hit ->
+            cache.useSession(
+                model = model,
+                identity = modelIdentity,
+                tile = tile,
+                threads = threads,
+                backend = backend,
+                libDir = nativeLibraryDir,
+                strict = strict,
+                profileCacheDir = profileCacheDir
+            ) { entry, hit ->
                 val session = entry.session
                 sessionHit = hit
                 loadMs = SystemClock.elapsedRealtime() - loadStart

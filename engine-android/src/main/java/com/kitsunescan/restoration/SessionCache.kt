@@ -1,13 +1,80 @@
 package com.kitsunescan.restoration
 
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import java.io.File
+import java.nio.file.Files
 
 /** Single session owned by one serialized engine instance. Never close during an active run. */
 @OptIn(ExperimentalRestorationApi::class)
 internal class SessionCache : AutoCloseable {
+    companion object {
+        fun validateSessionContract(session: OrtSession, tile: Int) {
+            require(session.inputNames == setOf("image") && session.outputNames == setOf("restored", "mask")) {
+                "ONNX 输入/输出不符合 STRnet2 契约（期望输入 image，输出 restored/mask）"
+            }
+            val expectedShape = longArrayOf(1, 3, tile.toLong(), tile.toLong())
+            val inputInfo = session.inputInfo["image"]?.info as? TensorInfo
+            require(inputInfo != null && inputInfo.type == OnnxJavaType.FLOAT) {
+                "ONNX 输入 image 类型必须为 FP32 Tensor"
+            }
+            require(inputInfo.shape.contentEquals(expectedShape)) {
+                "模型尺寸与分块设置不匹配"
+            }
+            for (name in listOf("restored", "mask")) {
+                val outputInfo = session.outputInfo[name]?.info as? TensorInfo
+                require(outputInfo != null && outputInfo.type == OnnxJavaType.FLOAT) {
+                    "ONNX 输出 $name 类型必须为 FP32 Tensor"
+                }
+                require(
+                    outputInfo.shape.size == expectedShape.size &&
+                        outputInfo.shape.indices.all {
+                            outputInfo.shape[it] == expectedShape[it] || outputInfo.shape[it] < 0
+                        }
+                ) {
+                    "ONNX 输出 $name 尺寸与分块设置不匹配"
+                }
+            }
+        }
+
+        /** Validates ONNX model loadability and STRnet2 tensor contract via a temporary CPU session. */
+        fun validateModelFile(model: File, tile: Int) {
+            require(model.isFile) { "Model file does not exist: ${model.path}" }
+            var options: OrtSession.SessionOptions? = null
+            var session: OrtSession? = null
+            try {
+                val opt = OrtSession.SessionOptions()
+                options = opt
+                opt.setInterOpNumThreads(1)
+                opt.setIntraOpNumThreads(1)
+                val created = OrtEnvironment.getEnvironment().createSession(model.absolutePath, opt)
+                session = created
+                validateSessionContract(created, tile)
+            } finally {
+                try {
+                    session?.close()
+                } finally {
+                    options?.close()
+                }
+            }
+        }
+
+        private fun createProfileDir(cacheDir: File?): File {
+            if (cacheDir != null) {
+                if (!cacheDir.exists()) {
+                    check(cacheDir.mkdirs() || cacheDir.isDirectory) {
+                        "Failed to create profile cache directory: ${cacheDir.path}"
+                    }
+                }
+                require(cacheDir.isDirectory) { "Profile cacheDir is not a directory: ${cacheDir.path}" }
+                return Files.createTempDirectory(cacheDir.toPath(), "ort-profile-").toFile()
+            }
+            return Files.createTempDirectory("ort-profile-").toFile()
+        }
+    }
+
     data class Key(
         val path: String,
         val identity: String,
@@ -64,6 +131,7 @@ internal class SessionCache : AutoCloseable {
         backend: Backend,
         libDir: String,
         strict: Boolean,
+        profileCacheDir: File? = null,
         block: (Entry, Boolean) -> T
     ): T {
         check(!active) { "Session callback must not reenter" }
@@ -73,7 +141,7 @@ internal class SessionCache : AutoCloseable {
         val hit = previous != null && previous.key == key && previous.verifiedTrace != null
         if (!hit) {
             close()
-            val dir = java.nio.file.Files.createTempDirectory(requireNotNull(model.parentFile).toPath(), "ort-profile-").toFile()
+            val dir = createProfileDir(profileCacheDir)
             var options: OrtSession.SessionOptions? = null
             var session: OrtSession? = null
             try {
@@ -83,13 +151,7 @@ internal class SessionCache : AutoCloseable {
                 opt.enableProfiling(File(dir, "run").absolutePath)
                 val created = OrtEnvironment.getEnvironment().createSession(model.absolutePath, opt)
                 session = created
-                require(created.inputNames == setOf("image") && created.outputNames == setOf("restored", "mask")) {
-                    "ONNX 输入/输出不符合实验契约"
-                }
-                val shape = longArrayOf(1, 3, tile.toLong(), tile.toLong())
-                require((created.inputInfo["image"]!!.info as TensorInfo).shape.contentEquals(shape)) {
-                    "模型尺寸与分块设置不匹配"
-                }
+                validateSessionContract(created, tile)
                 current = Entry(key, created, opt, dir)
             } catch (t: Throwable) {
                 try {
