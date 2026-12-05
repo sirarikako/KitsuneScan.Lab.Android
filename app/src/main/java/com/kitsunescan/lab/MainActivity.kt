@@ -1,5 +1,8 @@
 package com.kitsunescan.lab
 
+import com.kitsunescan.lab.tools.*
+import com.kitsunescan.restoration.*
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Bundle

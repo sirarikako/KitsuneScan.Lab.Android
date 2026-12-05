@@ -1,5 +1,8 @@
 package com.kitsunescan.lab
 
+import com.kitsunescan.lab.tools.*
+import com.kitsunescan.restoration.*
+
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4

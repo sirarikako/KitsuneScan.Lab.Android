@@ -13,3 +13,4 @@ pc-lab/
 out/
 *.p12
 app/src/androidTest/assets/generated/
+**/.cxx/

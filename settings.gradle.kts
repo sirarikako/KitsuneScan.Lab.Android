@@ -20,4 +20,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "KitsuneScan.Lab.Android"
-include(":app")
+include(":engine-android", ":lab-tools", ":app")
