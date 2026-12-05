@@ -386,7 +386,8 @@ class MainActivity : Activity() {
                     threads = cores,
                     strict = noFallback,
                     reuseSession = reuse,
-                    nativeLibraryDir = applicationInfo.nativeLibraryDir
+                    nativeLibraryDir = applicationInfo.nativeLibraryDir,
+                    cacheDir = cacheDir
                 )
                 val experimental = ExperimentalRestorationOptions(
                     blendMode = blendMode,

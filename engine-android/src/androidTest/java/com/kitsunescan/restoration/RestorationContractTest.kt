@@ -210,7 +210,25 @@ class RestorationContractTest {
                     if (backend == Backend.NPU) {
                         throw BackendVerificationException("Simulated HTP first-tile verification failure")
                     }
-                    Engine.run(m.file, scaled, m.tile, win, prof.offset, rt.threads, cancel, backend, rt.nativeLibraryDir, rt.strict, blend, sample, cache, m.sha256, diag, prog)
+                    Engine.run(
+                        model = m.file,
+                        source = scaled,
+                        tile = m.tile,
+                        window = win,
+                        offset = prof.offset,
+                        threads = rt.threads,
+                        cancelled = cancel,
+                        backend = backend,
+                        nativeLibraryDir = rt.nativeLibraryDir,
+                        strict = rt.strict,
+                        blendMode = blend,
+                        sampleEvery = sample,
+                        sessionCache = cache,
+                        modelIdentity = m.sha256,
+                        diagnostics = diag,
+                        profileCacheDir = rt.cacheDir,
+                        progress = prog
+                    )
                 }
             ).use { engine ->
                 val out = engine.restore(
@@ -264,6 +282,108 @@ class RestorationContractTest {
             }
         } finally {
             model.file.delete()
+            source.recycle()
+        }
+    }
+
+    @Test
+    fun validateModelChecksRealOnnxContractWithoutEvictingCachedSession() {
+        val source = decodeSource("256-source.png")
+        val model = copyAssetModel("strnet2-256.onnx", "contract-validate.onnx")
+        val corruptFile = File(inst.targetContext.cacheDir, "contract-corrupt.onnx").apply {
+            writeBytes("not an onnx protobuf".toByteArray())
+        }
+        val corruptSha = MessageDigest.getInstance("SHA-256")
+            .digest(corruptFile.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        try {
+            AndroidRestorationEngine().use { engine ->
+                val warm = engine.restore(model, source, ProcessingProfile(), RuntimeConfig(threads = 2))
+                warm.bitmap.recycle()
+                assertTrue(engine.hasCachedSession())
+
+                val validResult = engine.validateModel(model)
+                assertTrue(validResult is ModelValidationResult.Valid)
+                assertEquals(256, (validResult as ModelValidationResult.Valid).tile)
+
+                val wrongTile = engine.validateModel(model.copy(tile = 512))
+                assertTrue(wrongTile is ModelValidationResult.Invalid)
+                assertEquals(ModelValidationFailure.INCOMPATIBLE_CONTRACT, (wrongTile as ModelValidationResult.Invalid).reason)
+
+                val wrongHash = engine.validateModel(model.copy(sha256 = "0".repeat(64)))
+                assertTrue(wrongHash is ModelValidationResult.Invalid)
+                assertEquals(ModelValidationFailure.SHA256_MISMATCH, (wrongHash as ModelValidationResult.Invalid).reason)
+
+                val corrupt = engine.validateModel(ModelPackage("corrupt", "1", corruptSha, corruptFile, 256))
+                assertTrue(corrupt is ModelValidationResult.Invalid)
+                assertEquals(ModelValidationFailure.SESSION_LOAD_FAILED, (corrupt as ModelValidationResult.Invalid).reason)
+
+                val missing = engine.validateModel(model.copy(file = File(inst.targetContext.cacheDir, "does-not-exist.onnx")))
+                assertTrue(missing is ModelValidationResult.Invalid)
+                assertEquals(ModelValidationFailure.FILE_MISSING, (missing as ModelValidationResult.Invalid).reason)
+
+                assertTrue("validateModel must not evict an active cached session", engine.hasCachedSession())
+            }
+        } finally {
+            corruptFile.delete()
+            model.file.delete()
+            source.recycle()
+        }
+    }
+
+    @Test
+    fun sessionProfilingUsesConfiguredCacheDirWithoutTouchingModelDirectory() {
+        val source = decodeSource("256-source.png")
+        val modelsDir = File(inst.targetContext.cacheDir, "isolated-models-dir").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val profileCacheDir = File(inst.targetContext.cacheDir, "isolated-profile-cache").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val modelFile = File(modelsDir, "strnet2-256.onnx")
+        inst.context.assets.open("generated/strnet2-256.onnx").use { input ->
+            modelFile.outputStream().use { input.copyTo(it) }
+        }
+        val sha = MessageDigest.getInstance("SHA-256")
+            .digest(modelFile.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        val model = ModelPackage("isolated", "1", sha, modelFile, 256)
+        try {
+            AndroidRestorationEngine().use { engine ->
+                val out1 = engine.restore(
+                    model = model,
+                    source = source,
+                    profile = ProcessingProfile(),
+                    runtime = RuntimeConfig(threads = 2, cacheDir = profileCacheDir)
+                )
+                out1.bitmap.recycle()
+                assertEquals(listOf("strnet2-256.onnx"), modelsDir.list()?.toList().orEmpty())
+                assertTrue(
+                    "Configured cacheDir should hold active profiling dir",
+                    profileCacheDir.list()?.any { it.startsWith("ort-profile-") } == true
+                )
+
+                engine.releaseSession()
+                assertTrue(
+                    "Releasing session must clean up profiling dir in cacheDir",
+                    profileCacheDir.list()?.isEmpty() == true
+                )
+
+                // When cacheDir is null, fallback temp dir must still leave modelsDir untouched.
+                val out2 = engine.restore(
+                    model = model,
+                    source = source,
+                    profile = ProcessingProfile(),
+                    runtime = RuntimeConfig(threads = 2, cacheDir = null)
+                )
+                out2.bitmap.recycle()
+                assertEquals(listOf("strnet2-256.onnx"), modelsDir.list()?.toList().orEmpty())
+            }
+        } finally {
+            modelsDir.deleteRecursively()
+            profileCacheDir.deleteRecursively()
             source.recycle()
         }
     }

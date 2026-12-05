@@ -10,14 +10,18 @@ import com.kitsunescan.restoration.EngineIdentity
 import com.kitsunescan.restoration.LifecycleSignal
 import com.kitsunescan.restoration.ModelCapabilities
 import com.kitsunescan.restoration.ModelPackage
+import com.kitsunescan.restoration.ModelValidationFailure
+import com.kitsunescan.restoration.ModelValidationResult
 import com.kitsunescan.restoration.OutputGrid
 import com.kitsunescan.restoration.ProcessingProfile
 import com.kitsunescan.restoration.RuntimeConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 /**
  * Intentionally does NOT opt into @ExperimentalRestorationApi.
@@ -38,17 +42,41 @@ class ProductionContractApiTest {
         assertEquals(1.0, profile.scale, 0.0)
         assertEquals(ContentProtectionStrategy.NONE, profile.contentProtection)
 
-        val runtime = RuntimeConfig(selection = BackendSelection.AUTO, backend = Backend.NPU, threads = 4)
-        assertEquals(BackendSelection.AUTO, runtime.selection)
-        assertEquals(BackendRequest.AUTO.name, "AUTO")
-        assertEquals(AlignmentSemantics.INPUT_GRID_RESTORED_CONTENT_UNVERIFIED.name, "INPUT_GRID_RESTORED_CONTENT_UNVERIFIED")
+        val tempDir = Files.createTempDirectory("prod-contract-cache-").toFile()
+        try {
+            val runtime = RuntimeConfig(
+                selection = BackendSelection.AUTO,
+                backend = Backend.NPU,
+                threads = 4,
+                cacheDir = tempDir
+            )
+            assertEquals(BackendSelection.AUTO, runtime.selection)
+            assertEquals(tempDir, runtime.cacheDir)
+            assertEquals(BackendRequest.AUTO.name, "AUTO")
+            assertEquals(AlignmentSemantics.INPUT_GRID_RESTORED_CONTENT_UNVERIFIED.name, "INPUT_GRID_RESTORED_CONTENT_UNVERIFIED")
 
-        val pkg = ModelPackage("strnet2", "1", "a".repeat(64), File("dummy.onnx"), 512, capabilities = ModelCapabilities())
-        assertEquals(512, pkg.tile)
+            try {
+                ModelCapabilities(supportsScoreOutput = false)
+                fail("Unsupported supportsScoreOutput=false must be rejected")
+            } catch (_: IllegalArgumentException) {}
+            try {
+                ModelCapabilities(inputColorSpace = "GRAYSCALE")
+                fail("Unsupported inputColorSpace must be rejected")
+            } catch (_: IllegalArgumentException) {}
 
-        AndroidRestorationEngine(idleTimeoutMs = 120_000L).use { engine ->
-            engine.signal(LifecycleSignal.BACKGROUND_IDLE)
-            engine.releaseSession()
+            val missingFile = File(tempDir, "missing.onnx")
+            val pkg = ModelPackage("strnet2", "1", "a".repeat(64), missingFile, 512, capabilities = ModelCapabilities())
+            assertEquals(512, pkg.tile)
+
+            AndroidRestorationEngine(idleTimeoutMs = 120_000L).use { engine ->
+                val result = engine.validateModel(pkg)
+                assertTrue(result is ModelValidationResult.Invalid)
+                assertEquals(ModelValidationFailure.FILE_MISSING, (result as ModelValidationResult.Invalid).reason)
+                engine.signal(LifecycleSignal.BACKGROUND_IDLE)
+                engine.releaseSession()
+            }
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 }

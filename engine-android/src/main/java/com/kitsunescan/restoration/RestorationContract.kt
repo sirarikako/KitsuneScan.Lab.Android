@@ -44,13 +44,28 @@ enum class BackendRequest {
 data class ModelCapabilities(
     val schemaVersion: Int = 1,
     val inputChannels: Int = 3,
-    val inputColorSpace: String = "RGB_BINARY_FLOAT01",
+    val inputColorSpace: String = SUPPORTED_INPUT_COLOR_SPACE,
     val supportsScoreOutput: Boolean = true,
     val coordinatePreserving: Boolean = false,
     val supportsHtp: Boolean = true
 ) {
     init {
-        require(schemaVersion in EngineIdentity.SUPPORTED_MODEL_SCHEMAS && inputChannels == 3)
+        require(schemaVersion in EngineIdentity.SUPPORTED_MODEL_SCHEMAS) {
+            "Unsupported model capabilities schemaVersion: $schemaVersion"
+        }
+        require(inputChannels == 3) {
+            "Only 3-channel input models are supported: $inputChannels"
+        }
+        require(inputColorSpace == SUPPORTED_INPUT_COLOR_SPACE) {
+            "Unsupported inputColorSpace: $inputColorSpace (expected $SUPPORTED_INPUT_COLOR_SPACE)"
+        }
+        require(supportsScoreOutput) {
+            "Current STRnet2 contract requires score/mask output (supportsScoreOutput=true)"
+        }
+    }
+
+    companion object {
+        const val SUPPORTED_INPUT_COLOR_SPACE: String = "RGB_BINARY_FLOAT01"
     }
 }
 
@@ -194,11 +209,40 @@ data class RuntimeConfig(
     val strict: Boolean = false,
     val reuseSession: Boolean = true,
     val nativeLibraryDir: String = "",
-    val schemaVersion: Int = 1
+    val schemaVersion: Int = 1,
+    val cacheDir: File? = null
 ) {
     init {
         require(threads > 0 && schemaVersion in EngineIdentity.SUPPORTED_RUNTIME_SCHEMAS)
+        if (cacheDir != null) {
+            require(!cacheDir.exists() || cacheDir.isDirectory) {
+                "Runtime cacheDir must be a directory: ${cacheDir.path}"
+            }
+        }
     }
+}
+
+enum class ModelValidationFailure {
+    FILE_MISSING,
+    SHA256_MISMATCH,
+    SESSION_LOAD_FAILED,
+    INCOMPATIBLE_CONTRACT
+}
+
+sealed interface ModelValidationResult {
+    data class Valid(
+        val modelId: String,
+        val modelVersion: String,
+        val modelSha256: String,
+        val tile: Int,
+        val inputName: String = "image",
+        val outputNames: Set<String> = setOf("restored", "mask")
+    ) : ModelValidationResult
+
+    data class Invalid(
+        val reason: ModelValidationFailure,
+        val message: String
+    ) : ModelValidationResult
 }
 
 @ExperimentalRestorationApi
@@ -363,12 +407,14 @@ internal fun interface RawExecutor {
 class AndroidRestorationEngine internal constructor(
     private val idleTimeoutMs: Long,
     private val availableBackendsProvider: (String) -> List<Backend>,
-    private val rawExecutor: RawExecutor?
+    private val rawExecutor: RawExecutor?,
+    private val modelValidator: ((File, Int) -> Unit)? = null
 ) : AutoCloseable {
     constructor(idleTimeoutMs: Long = 120_000L) : this(
         idleTimeoutMs = idleTimeoutMs,
         availableBackendsProvider = Backend::available,
-        rawExecutor = null
+        rawExecutor = null,
+        modelValidator = null
     )
 
     init {
@@ -422,6 +468,65 @@ class AndroidRestorationEngine internal constructor(
                 backend = it,
                 available = it in available,
                 requiresModelVerification = it == Backend.NPU
+            )
+        }
+    }
+
+    /**
+     * Validates model file integrity (SHA-256) and ONNX STRnet2 tensor compatibility
+     * using a temporary CPU session without affecting any cached inference session.
+     */
+    @Synchronized
+    fun validateModel(model: ModelPackage): ModelValidationResult {
+        guard()
+        check(!closed) { "Engine closed" }
+        if (!model.file.isFile) {
+            return ModelValidationResult.Invalid(
+                reason = ModelValidationFailure.FILE_MISSING,
+                message = "Model file does not exist: ${model.file.path}"
+            )
+        }
+        try {
+            model.verify()
+        } catch (e: IllegalArgumentException) {
+            val reason = if (!model.file.isFile) {
+                ModelValidationFailure.FILE_MISSING
+            } else {
+                ModelValidationFailure.SHA256_MISMATCH
+            }
+            return ModelValidationResult.Invalid(
+                reason = reason,
+                message = e.message ?: "Model SHA-256 mismatch"
+            )
+        } catch (e: Exception) {
+            return ModelValidationResult.Invalid(
+                reason = ModelValidationFailure.FILE_MISSING,
+                message = e.message ?: "Unable to read model file"
+            )
+        }
+        return try {
+            val validator = modelValidator ?: SessionCache::validateModelFile
+            validator(model.file, model.tile)
+            ModelValidationResult.Valid(
+                modelId = model.id,
+                modelVersion = model.version,
+                modelSha256 = model.sha256,
+                tile = model.tile
+            )
+        } catch (e: IllegalArgumentException) {
+            ModelValidationResult.Invalid(
+                reason = ModelValidationFailure.INCOMPATIBLE_CONTRACT,
+                message = e.message ?: "Incompatible ONNX model contract"
+            )
+        } catch (e: OrtException) {
+            ModelValidationResult.Invalid(
+                reason = ModelValidationFailure.SESSION_LOAD_FAILED,
+                message = e.message ?: "Failed to load ONNX model"
+            )
+        } catch (e: Exception) {
+            ModelValidationResult.Invalid(
+                reason = ModelValidationFailure.SESSION_LOAD_FAILED,
+                message = e.message ?: "Failed to validate ONNX model"
             )
         }
     }
@@ -560,7 +665,8 @@ class AndroidRestorationEngine internal constructor(
                             sampleEvery = sampleEvery,
                             sessionCache = sessionRef,
                             modelIdentity = model.sha256,
-                            diagnostics = captureDiagnostics
+                            diagnostics = captureDiagnostics,
+                            profileCacheDir = runtime.cacheDir
                         ) { done, total ->
                             emitted = true
                             progress(done, total)

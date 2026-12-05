@@ -9,8 +9,10 @@
 
 ## 公开 API、输出网格对齐与实验隔离
 - **执行入口与线程模型**：
-  - `AndroidRestorationEngine.restore(model, source, profile, runtime, cancelled, progress)` 接收 `ModelPackage`（含 SHA-256 校验与 `ModelCapabilities`）、`ProcessingProfile`（含 `profileId`、`profileVersion`、`schemaVersion`）、`RuntimeConfig`（`BackendSelection.AUTO`/`EXPLICIT`、`Backend`、线程数、Session 复用、`nativeLibraryDir`）及调用方持有的原尺寸不透明输入 `Bitmap`。
-  - 调用为阻塞式，由调用方置于后台串行 worker；引擎实例内部对 `restore` / `releaseSession` / `signal(LifecycleSignal)` / `close` 加锁串行化，默认 120 秒空闲自动释放 Session 且绝不打断在途 Native/ORT 调用；禁止在进度或诊断回调内重入或释放引擎。
+  - `AndroidRestorationEngine.restore(model, source, profile, runtime, cancelled, progress)` 接收 `ModelPackage`（含 SHA-256 校验与 `ModelCapabilities`）、`ProcessingProfile`（含 `profileId`、`profileVersion`、`schemaVersion`）、`RuntimeConfig`（`BackendSelection.AUTO`/`EXPLICIT`、`Backend`、线程数、Session 复用、`nativeLibraryDir`、可选 `cacheDir`）及调用方持有的原尺寸不透明输入 `Bitmap`。
+  - `ModelCapabilities` 在构造期即按当前 STRnet2 Tensor 契约校验（仅支持 3 通道、`RGB_BINARY_FLOAT01` 与 `supportsScoreOutput = true`），避免声明与引擎实际能力不一致；`AndroidRestorationEngine.validateModel(model)` 提供独立于推理的完整性与 ONNX 输入/输出契约（`image` / `restored` / `mask` FP32 形状）校验，使用临时 CPU Session 并在结束时立即释放，不影响已缓存的运行 Session。
+  - 首块 ORT profiling 临时目录写入 `RuntimeConfig.cacheDir`（未指定时回退至进程 `java.io.tmpdir`），绝不向调用方持有的模型文件所在目录写入临时文件。
+  - 调用为阻塞式，由调用方置于后台串行 worker；引擎实例内部对 `restore` / `validateModel` / `releaseSession` / `signal(LifecycleSignal)` / `close` 加锁串行化，默认 120 秒空闲自动释放 Session 且绝不打断在途 Native/ORT 调用；禁止在进度或诊断回调内重入或释放引擎。
   - 调用方持有输入 `source`（引擎只读、不修改、不回收）与返回的 `RestorationOutput.bitmap`。
 - **强制输入输出网格对齐（无开关）**：
   - `:engine-android` 内部不提供 `maxEdge` 预缩小逻辑；若目标推理像素数超过 `OutputGrid.MAX_INFERENCE_PIXELS`（`12,000,000`），直接抛异常失败。
