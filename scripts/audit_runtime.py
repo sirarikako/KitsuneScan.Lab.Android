@@ -16,7 +16,7 @@ def main():
     p.add_argument("cache", type=Path)
     p.add_argument("--resolved", required=True, type=Path)
     p.add_argument("--variant", required=True, choices=("standard", "qnnExperimental"))
-    p.add_argument("--opencv-version", default="4.11.0")
+    p.add_argument("--opencv-version", default="4.12.0")
     a = p.parse_args()
 
     resolved = [

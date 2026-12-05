@@ -36,9 +36,7 @@ android {
         create("standard") {
             dimension = "runtime"
             isDefault = true
-            if (arm64Only) {
-                ndk { abiFilters += "arm64-v8a" }
-            }
+            ndk { abiFilters += if (arm64Only) listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64") }
         }
         create("qnnExperimental") {
             dimension = "runtime"

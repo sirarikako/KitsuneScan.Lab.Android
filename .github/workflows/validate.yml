@@ -81,8 +81,7 @@ jobs:
           bash scripts/gradle-network-retry.sh -PruntimeVariant=${{ matrix.runtime }} :app:writeRuntimeArtifacts
           python scripts/audit_runtime.py "$HOME/.gradle/caches/modules-2/files-2.1" \
             --resolved "app/build/runtime-artifacts-${{ matrix.runtime }}.tsv" \
-            --variant "${{ matrix.runtime }}" \
-            --opencv-version 4.11.0 > runtime-evidence.json
+            --variant "${{ matrix.runtime }}" > runtime-evidence.json
           cp "app/build/runtime-artifacts-${{ matrix.runtime }}.tsv" runtime-dependencies.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -98,11 +97,11 @@ jobs:
           debug_apk="app/build/outputs/apk/${{ matrix.runtime }}/debug/app-${{ matrix.runtime }}-debug.apk"
           release_apk="app/build/outputs/apk/${{ matrix.runtime }}/release/app-${{ matrix.runtime }}-release.apk"
           if [ "${{ matrix.runtime }}" = qnnExperimental ]; then
-            python scripts/verify_native.py --report-only --experimental-qnn-dsp "$debug_apk" "$release_apk"
+            python scripts/verify_native.py --experimental-qnn-dsp "$debug_apk" "$release_apk"
           else
             "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 -v 4 "$debug_apk"
             "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 -v 4 "$release_apk"
-            python scripts/verify_native.py --report-only "$debug_apk" "$release_apk"
+            python scripts/verify_native.py "$debug_apk" "$release_apk"
           fi
       - name: Verify APK signing certificate
         run: |
@@ -161,6 +160,7 @@ jobs:
           disable-animations: true
           script: |
             bash scripts/gradle-network-retry.sh :app:connectedStandardDebugAndroidTest
+            python scripts/verify_native.py app/build/outputs/apk/standard/debug/app-standard-debug.apk
             bash scripts/gradle-network-retry.sh -Pr8Test=true -Pandroid.testInstrumentationRunnerArguments.class=com.kitsunescan.lab.R8ReleaseSmokeTest :app:connectedStandardReleaseAndroidTest
       - name: Upload instrumented test report
         if: always()

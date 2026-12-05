@@ -56,6 +56,8 @@ dependencies {
             version { strictly("2.37.1") }
         }
     }
-    api("org.opencv:opencv:4.11.0")
+    // 4.11.0 ships a 4 KiB libc++_shared.so (opencv/opencv#27310, fixed by #26057 in 4.12.0).
+    // Synthetic reference fixtures remain on 4.11.0 to detect any preprocessing output drift.
+    api("org.opencv:opencv:4.12.0")
     testImplementation("junit:junit:4.13.2")
 }
