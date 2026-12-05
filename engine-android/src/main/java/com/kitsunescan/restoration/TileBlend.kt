@@ -4,7 +4,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Same accumulation order, weights, finite-value checks and ties-to-even rounding as P1.1. */
-object TileBlend {
+internal object TileBlend {
     fun accumulate(
         band:FloatArray, rgb:FloatArray, scores:FloatArray, weights:FloatArray,
         width:Int, height:Int, x:Int, y:Int, tile:Int

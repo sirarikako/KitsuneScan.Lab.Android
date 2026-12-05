@@ -10,12 +10,15 @@ import pyzipper
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--pc",type=Path,required=True)
+    p.add_argument("--pc",type=Path,help="Optional independent PC experiment comparison only")
     p.add_argument("--out",type=Path,required=True)
     a=p.parse_args()
-    sys.path.insert(0,str(a.pc.resolve()))
-    from ai_worker import tiled_predict
-    from lab.preprocess import preprocess
+    if a.pc:
+        sys.path.insert(0,str(a.pc.resolve()))
+        from ai_worker import tiled_predict
+        from lab.preprocess import preprocess
+    else:
+        from delivery_reference import tiled_predict, preprocess
     a.out.mkdir(parents=True,exist_ok=True)
     for tile in (256,512):
         x,y=np.meshgrid(np.arange(tile,dtype=np.float32),np.arange(tile,dtype=np.float32))

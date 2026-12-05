@@ -103,3 +103,13 @@ S25 0.2.3 HTP/C++ 3000×4000、88块，总计15008ms，模型加载4595ms、ORT.
 - 模型、分块、融合、后端及 Session 复用逻辑不变。放大只做一次，独立记录耗时（不计入原有 Engine 耗时或连续10轮计时）。放大阶段峰值内存不在 Engine 的采样峰值内；总内存、真机质量和性能需实测。
 - 诊断 ZIP 四张 PNG 仍为推理尺寸且坐标一致；放大时额外保存放大前的基础图 base_original.png（不一定等于原文件尺寸，若选择最长边则已缩小）。metadata.json 增加基础/推理尺寸、倍率、插值、基础/实际窗口及放大耗时。保存结果 PNG 保留推理尺寸，暂不自动缩回；插值不增加真实扫描细节。
 - 建议同一低分辨率图片先运行1×、1.5×、2×、2.5×，固定窗口101/偏移10、512、HTP、Bicubic；再针对最佳倍率比较 Lanczos4 与窗口调整。每次导出独立 ZIP。尚未证明放大能提高真实去手写准确性。
+
+## V0.2.1：正式引擎契约与输入网格强制对齐
+
+- 模块化与唯一源码：拆分为 `:engine-android`（`com.kitsunescan.restoration`，主仓唯一挂载源码模块）、`:lab-tools`（`com.kitsunescan.lab.tools`，画质诊断 ZIP、连续基准与硬件探针）与 `:app`（实验界面及私有模型包导入）。内部算子、分块融合、缩放与 Session 缓存收紧为 `internal`，实验调参与推理尺度诊断通过 `@ExperimentalRestorationApi` 与正式契约隔离。
+- 统一调用 `AndroidRestorationEngine.restore()`：内置默认 120 秒空闲自动释放 Session（与推理互斥，不打断在途 Native/ORT 调用）、`LifecycleSignal` 生命周期释放、`BackendSelection.AUTO`（首块前允许对明确 HTP 初始化/验证异常回退 CPU 并记录原因；显式加速后端或严格模式不静默回退）及结构化 `ExecutionMetadata` / `EffectiveConfig`。
+- **结果 PNG 与诊断 ZIP 尺寸约定变更**：
+  - 库内不提供 `maxEdge` 预缩小（“基础图像最长边”仅保留在 Lab App 解码输入阶段）；超出 1200 万推理像素直接报错。
+  - 无论选择 `1×`、`1.5×`、`2×` 或 `2.5×` 推理倍率，`restore()` 返回的正式复原图（以及点击「保存结果 PNG」导出的 `kitsunescan-result.png`）均通过 `OutputGrid.restoreToInput` **强制还原为输入基础图尺寸**，与正式 App 的 L1/L2 坐标契约完全一致。
+  - 「导出画质实验 ZIP」（`kitsunescan-quality.zip`）继续通过实验诊断接口保存**推理分辨率**下的 `original.png`、`model_input.png`、`ai_raw.png`、`score.png`（倍率大于 `1×` 时附带输入尺寸 `base_original.png`），并在 `metadata.json` 同时记录推理尺寸、输入/输出尺寸、引擎及配置版本与实际 EP 统计。
+  - 缩回输入网格时的插值候选（当前 Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）保留为后续独立画质实验，不在本次契约重构中变更算子。

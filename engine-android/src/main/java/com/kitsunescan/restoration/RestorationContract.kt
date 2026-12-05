@@ -1,0 +1,734 @@
+package com.kitsunescan.restoration
+
+import ai.onnxruntime.OrtException
+import android.graphics.Bitmap
+import android.os.SystemClock
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+@RequiresOptIn(
+    level = RequiresOptIn.Level.ERROR,
+    message = "Experimental restoration diagnostic or unfrozen tuning API; reserved for Lab and tests, must not be opted in by production KitsuneScan."
+)
+@Retention(AnnotationRetention.BINARY)
+@Target(
+    AnnotationTarget.CLASS,
+    AnnotationTarget.FUNCTION,
+    AnnotationTarget.PROPERTY,
+    AnnotationTarget.CONSTRUCTOR
+)
+annotation class ExperimentalRestorationApi
+
+enum class ScaleInterpolation {
+    BICUBIC,
+    LANCZOS4
+}
+
+enum class BackendSelection {
+    EXPLICIT,
+    AUTO
+}
+
+enum class BackendRequest {
+    AUTO,
+    CPU,
+    NPU,
+    GPU,
+    XNNPACK
+}
+
+data class ModelCapabilities(
+    val schemaVersion: Int = 1,
+    val inputChannels: Int = 3,
+    val inputColorSpace: String = "RGB_BINARY_FLOAT01",
+    val supportsScoreOutput: Boolean = true,
+    val coordinatePreserving: Boolean = false,
+    val supportsHtp: Boolean = true
+) {
+    init {
+        require(schemaVersion in EngineIdentity.SUPPORTED_MODEL_SCHEMAS && inputChannels == 3)
+    }
+}
+
+/** The input file remains owned by the caller and must not be mutated during processing. */
+data class ModelPackage(
+    val id: String,
+    val version: String,
+    val sha256: String,
+    val file: File,
+    val tile: Int,
+    val schemaVersion: Int = 1,
+    val capabilities: ModelCapabilities = ModelCapabilities()
+) {
+    init {
+        require(id.isNotBlank() && version.isNotBlank())
+        require(sha256.matches(Regex("[0-9a-f]{64}"))) { "Invalid SHA-256 hex digest" }
+        require(tile == 256 || tile == 512)
+        require(schemaVersion in EngineIdentity.SUPPORTED_MODEL_SCHEMAS)
+    }
+
+    fun verify() {
+        require(file.isFile) { "Model file does not exist: ${file.path}" }
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        require(actual == sha256) { "Model SHA-256 mismatch" }
+    }
+}
+
+class ProcessingProfile private constructor(
+    val profileId: String,
+    val profileVersion: Int,
+    val schemaVersion: Int,
+    val window: Int,
+    val offset: Int,
+    val scale: Double,
+    val interpolation: ScaleInterpolation,
+    val scaleWindow: Boolean,
+    val contentProtection: ContentProtectionStrategy
+) {
+    init {
+        require(profileId.isNotBlank() && profileVersion > 0)
+        require(schemaVersion in EngineIdentity.SUPPORTED_PROFILE_SCHEMAS)
+        require(window in 11..151 && window % 2 == 1)
+        require(offset in 0..30)
+        require(scale in InferenceScaleAdapter.FACTORS)
+    }
+
+    /** Production constructor: fixes inference scale to 1.0x until multi-scale profiles are frozen. */
+    constructor(
+        profileId: String = "strnet2-l2-default",
+        profileVersion: Int = 1,
+        schemaVersion: Int = 1,
+        window: Int = 101,
+        offset: Int = 10,
+        contentProtection: ContentProtectionStrategy = ContentProtectionStrategy.NONE
+    ) : this(
+        profileId = profileId,
+        profileVersion = profileVersion,
+        schemaVersion = schemaVersion,
+        window = window,
+        offset = offset,
+        scale = 1.0,
+        interpolation = ScaleInterpolation.BICUBIC,
+        scaleWindow = false,
+        contentProtection = contentProtection
+    )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ProcessingProfile) return false
+        return profileId == other.profileId &&
+            profileVersion == other.profileVersion &&
+            schemaVersion == other.schemaVersion &&
+            window == other.window &&
+            offset == other.offset &&
+            scale == other.scale &&
+            interpolation == other.interpolation &&
+            scaleWindow == other.scaleWindow &&
+            contentProtection == other.contentProtection
+    }
+
+    override fun hashCode(): Int {
+        var result = profileId.hashCode()
+        result = 31 * result + profileVersion
+        result = 31 * result + schemaVersion
+        result = 31 * result + window
+        result = 31 * result + offset
+        result = 31 * result + scale.hashCode()
+        result = 31 * result + interpolation.hashCode()
+        result = 31 * result + scaleWindow.hashCode()
+        result = 31 * result + contentProtection.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "ProcessingProfile(profileId=$profileId, profileVersion=$profileVersion, schemaVersion=$schemaVersion, " +
+            "window=$window, offset=$offset, scale=$scale, interpolation=$interpolation, " +
+            "scaleWindow=$scaleWindow, contentProtection=$contentProtection)"
+
+    companion object {
+        @ExperimentalRestorationApi
+        val SUPPORTED_SCALES: List<Double> = InferenceScaleAdapter.FACTORS
+
+        @ExperimentalRestorationApi
+        fun experimental(
+            profileId: String = "strnet2-experimental",
+            profileVersion: Int = 1,
+            schemaVersion: Int = 1,
+            window: Int = 101,
+            offset: Int = 10,
+            scale: Double = 1.0,
+            interpolation: ScaleInterpolation = ScaleInterpolation.BICUBIC,
+            scaleWindow: Boolean = false,
+            contentProtection: ContentProtectionStrategy = ContentProtectionStrategy.NONE
+        ): ProcessingProfile = ProcessingProfile(
+            profileId = profileId,
+            profileVersion = profileVersion,
+            schemaVersion = schemaVersion,
+            window = window,
+            offset = offset,
+            scale = scale,
+            interpolation = interpolation,
+            scaleWindow = scaleWindow,
+            contentProtection = contentProtection
+        )
+    }
+}
+
+data class RuntimeConfig(
+    val selection: BackendSelection = BackendSelection.EXPLICIT,
+    val backend: Backend = Backend.CPU,
+    val threads: Int = 4,
+    val strict: Boolean = false,
+    val reuseSession: Boolean = true,
+    val nativeLibraryDir: String = "",
+    val schemaVersion: Int = 1
+) {
+    init {
+        require(threads > 0 && schemaVersion in EngineIdentity.SUPPORTED_RUNTIME_SCHEMAS)
+    }
+}
+
+@ExperimentalRestorationApi
+data class ExperimentalRestorationOptions(
+    val blendMode: BlendMode = BlendMode.NATIVE,
+    val sampleEvery: Int = 8
+) {
+    init {
+        require(sampleEvery == 1 || sampleEvery == 8)
+    }
+}
+
+/**
+ * Diagnostic bitmaps at inference resolution. Owned by the receiver of onDiagnostics;
+ * independent from the caller's source bitmap and RestorationOutput.bitmap.
+ */
+@ExperimentalRestorationApi
+data class RestorationDiagnostics(
+    val inferenceOriginal: Bitmap,
+    val modelInput: Bitmap,
+    val inferenceRaw: Bitmap,
+    val score: Bitmap,
+    val scaleMs: Long,
+    val log: String
+) {
+    fun dispose() {
+        listOf(inferenceOriginal, modelInput, inferenceRaw, score)
+            .distinct()
+            .forEach { if (!it.isRecycled) it.recycle() }
+    }
+}
+
+data class BackendCapability(
+    val backend: Backend,
+    val available: Boolean,
+    val requiresModelVerification: Boolean
+)
+
+object EngineIdentity {
+    const val ID: String = "kitsunescan-android"
+    val version: String get() = BuildConfig.ENGINE_VERSION
+    // Candidate specification remains unfrozen until real-device acceptance tags engine-v1.0.0.
+    val pipelineVersion: Int? = null
+    const val PIPELINE_VARIANT: String = "strnet2-l2-candidate-v1"
+    const val EXPERIMENTAL: Boolean = true
+    val SUPPORTED_MODEL_SCHEMAS: Set<Int> = setOf(1)
+    val SUPPORTED_PROFILE_SCHEMAS: Set<Int> = setOf(1)
+    val SUPPORTED_RUNTIME_SCHEMAS: Set<Int> = setOf(1)
+}
+
+data class ExecutionMetadata(
+    val requestedBackend: BackendRequest,
+    val actualBackend: Backend,
+    val actualProviders: Map<String, ProviderStats>,
+    val sessionHit: Boolean,
+    val wholeRunFallbackReason: String? = null,
+    val totalMs: Long,
+    val ortRunMs: Long,
+    val loadMs: Long,
+    val prepMs: Long,
+    val inferMs: Long,
+    val scaleMs: Long,
+    val restoreGridMs: Long,
+    val tileCount: Int,
+    val peakSampledPssMiB: Long,
+    val diagnosticSummary: String
+) {
+    val verificationScope: String
+        get() = if (sessionHit) "cached_session_first_tile" else "current_session_first_tile"
+    val fallbackOccurred: Boolean
+        get() = wholeRunFallbackReason != null
+    val mixedExecution: Boolean
+        get() = actualProviders.size > 1
+}
+
+enum class AlignmentSemantics {
+    INPUT_GRID_RESTORED_CONTENT_UNVERIFIED
+}
+
+data class CoordinateMapping(
+    val inferenceScaleX: Double,
+    val inferenceScaleY: Double,
+    val pixelCenterConvention: String = "half_pixel",
+    val alignment: AlignmentSemantics = AlignmentSemantics.INPUT_GRID_RESTORED_CONTENT_UNVERIFIED
+)
+
+data class EffectiveConfig(
+    val profile: ProcessingProfile,
+    val runtime: RuntimeConfig,
+    val tile: Int,
+    val inputWidth: Int,
+    val inputHeight: Int,
+    val inferenceWidth: Int,
+    val inferenceHeight: Int,
+    val effectiveWindow: Int,
+    val outputWidth: Int = inputWidth,
+    val outputHeight: Int = inputHeight,
+    val mapping: CoordinateMapping = CoordinateMapping(
+        inferenceScaleX = inferenceWidth.toDouble() / inputWidth,
+        inferenceScaleY = inferenceHeight.toDouble() / inputHeight
+    ),
+    val outputInterpolation: ScaleInterpolation = profile.interpolation,
+    val schemaVersion: Int = 1
+) {
+    init {
+        require(outputWidth == inputWidth && outputHeight == inputHeight)
+    }
+}
+
+data class RestorationOutput(
+    val bitmap: Bitmap,
+    val effectiveConfig: EffectiveConfig,
+    val execution: ExecutionMetadata,
+    val modelId: String,
+    val modelVersion: String,
+    val modelSha256: String
+) {
+    init {
+        require(
+            bitmap.width == effectiveConfig.inputWidth &&
+                bitmap.height == effectiveConfig.inputHeight
+        ) { "RestorationOutput bitmap dimensions must equal input dimensions" }
+    }
+
+    val engineId: String get() = EngineIdentity.ID
+    val engineVersion: String get() = EngineIdentity.version
+    val pipelineVersion: Int? get() = EngineIdentity.pipelineVersion
+    val pipelineVariant: String get() = EngineIdentity.PIPELINE_VARIANT
+    val experimental: Boolean get() = EngineIdentity.EXPERIMENTAL
+    val alignment: AlignmentSemantics get() = effectiveConfig.mapping.alignment
+}
+
+enum class LifecycleSignal {
+    BACKGROUND_IDLE,
+    MEMORY_PRESSURE,
+    MODEL_SWITCHED
+}
+
+@OptIn(ExperimentalRestorationApi::class)
+internal fun interface RawExecutor {
+    fun run(
+        model: ModelPackage,
+        scaled: Bitmap,
+        effectiveWindow: Int,
+        profile: ProcessingProfile,
+        runtime: RuntimeConfig,
+        backend: Backend,
+        diagnostics: Boolean,
+        blendMode: BlendMode,
+        sampleEvery: Int,
+        sessionCache: SessionCache?,
+        cancelled: () -> Boolean,
+        progress: (Int, Int) -> Unit
+    ): RawEngineRun
+}
+
+/**
+ * Thread-safe serialized restoration engine with default 120s idle session release.
+ * Caller owns the source bitmap (never mutated or recycled) and returned RestorationOutput.bitmap.
+ * Progress and diagnostic callbacks must not reenter or release the engine.
+ */
+class AndroidRestorationEngine internal constructor(
+    private val idleTimeoutMs: Long,
+    private val availableBackendsProvider: (String) -> List<Backend>,
+    private val rawExecutor: RawExecutor?
+) : AutoCloseable {
+    constructor(idleTimeoutMs: Long = 120_000L) : this(
+        idleTimeoutMs = idleTimeoutMs,
+        availableBackendsProvider = Backend::available,
+        rawExecutor = null
+    )
+
+    init {
+        require(idleTimeoutMs > 0)
+    }
+
+    private val cache = SessionCache()
+    private val timer = ScheduledThreadPoolExecutor(1) { task ->
+        Thread(task, "restoration-idle").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
+    private var pending: ScheduledFuture<*>? = null
+    private var generation = 0L
+    private var closed = false
+    private var active = false
+
+    private fun guard() {
+        check(!active) { "Engine callback must not reenter or release" }
+    }
+
+    private fun cancelIdle() {
+        generation++
+        pending?.cancel(false)
+        pending = null
+    }
+
+    private fun scheduleIdle() {
+        cancelIdle()
+        if (!cache.hasVerifiedSession || closed) return
+        val ticket = generation
+        pending = timer.schedule(
+            {
+                synchronized(this) {
+                    if (ticket == generation && !active && !closed) {
+                        cache.close()
+                        pending = null
+                    }
+                }
+            },
+            idleTimeoutMs,
+            TimeUnit.MILLISECONDS
+        )
+    }
+
+    @Synchronized
+    fun capabilities(nativeLibraryDir: String): List<BackendCapability> {
+        guard()
+        check(!closed) { "Engine closed" }
+        val available = availableBackendsProvider(nativeLibraryDir)
+        return listOf(Backend.CPU, Backend.NPU).map {
+            BackendCapability(
+                backend = it,
+                available = it in available,
+                requiresModelVerification = it == Backend.NPU
+            )
+        }
+    }
+
+    @Synchronized
+    fun hasCachedSession(): Boolean {
+        guard()
+        return cache.hasVerifiedSession
+    }
+
+    @Synchronized
+    fun restore(
+        model: ModelPackage,
+        source: Bitmap,
+        profile: ProcessingProfile = ProcessingProfile(),
+        runtime: RuntimeConfig = RuntimeConfig(),
+        cancelled: () -> Boolean = { false },
+        progress: (Int, Int) -> Unit = { _, _ -> }
+    ): RestorationOutput {
+        @OptIn(ExperimentalRestorationApi::class)
+        return restoreInternal(
+            model = model,
+            source = source,
+            profile = profile,
+            runtime = runtime,
+            blendMode = BlendMode.NATIVE,
+            sampleEvery = 8,
+            onDiagnostics = null,
+            cancelled = cancelled,
+            progress = progress
+        )
+    }
+
+    @ExperimentalRestorationApi
+    @Synchronized
+    fun restore(
+        model: ModelPackage,
+        source: Bitmap,
+        profile: ProcessingProfile,
+        runtime: RuntimeConfig = RuntimeConfig(),
+        experimental: ExperimentalRestorationOptions = ExperimentalRestorationOptions(),
+        onDiagnostics: ((RestorationDiagnostics) -> Unit)? = null,
+        cancelled: () -> Boolean = { false },
+        progress: (Int, Int) -> Unit = { _, _ -> }
+    ): RestorationOutput = restoreInternal(
+        model = model,
+        source = source,
+        profile = profile,
+        runtime = runtime,
+        blendMode = experimental.blendMode,
+        sampleEvery = experimental.sampleEvery,
+        onDiagnostics = onDiagnostics,
+        cancelled = cancelled,
+        progress = progress
+    )
+
+    @OptIn(ExperimentalRestorationApi::class)
+    private fun restoreInternal(
+        model: ModelPackage,
+        source: Bitmap,
+        profile: ProcessingProfile,
+        runtime: RuntimeConfig,
+        blendMode: BlendMode,
+        sampleEvery: Int,
+        onDiagnostics: ((RestorationDiagnostics) -> Unit)?,
+        cancelled: () -> Boolean,
+        progress: (Int, Int) -> Unit
+    ): RestorationOutput {
+        guard()
+        check(!closed) { "Engine closed" }
+        require(!source.isRecycled && source.width > 0 && source.height > 0) { "Invalid source bitmap" }
+        active = true
+        cancelIdle()
+        try {
+            if (cancelled()) throw CancellationException("已取消")
+            model.verify()
+            val plan = InferenceScaleAdapter.plan(source.width, source.height, profile.scale)
+            val effectiveWindow = InferenceScaleAdapter.window(profile.window, profile.scale, profile.scaleWindow)
+            if (!runtime.reuseSession) cache.close()
+
+            val auto = runtime.selection == BackendSelection.AUTO
+            val requested = if (auto) BackendRequest.AUTO else BackendRequest.valueOf(runtime.backend.name)
+            val available = availableBackendsProvider(runtime.nativeLibraryDir)
+            val npuAvailable = (auto || runtime.backend == Backend.NPU) &&
+                model.capabilities.supportsHtp &&
+                Backend.NPU in available
+            if (!auto && runtime.backend != Backend.CPU) {
+                require(runtime.backend in available && (runtime.backend != Backend.NPU || model.capabilities.supportsHtp)) {
+                    "Requested backend ${runtime.backend.name} unavailable or incompatible with model"
+                }
+            }
+            var chosen = if (auto) (if (npuAvailable) Backend.NPU else Backend.CPU) else runtime.backend
+            var fallback = if (auto && !npuAvailable) "HTP unavailable or unsupported by model" else null
+
+            val scaleStart = SystemClock.elapsedRealtime()
+            val scaled = InferenceScaleAdapter.resize(source, plan, profile.interpolation)
+            val scaleMs = SystemClock.elapsedRealtime() - scaleStart
+            val captureDiagnostics = onDiagnostics != null
+            var transferredScaledToDiagnostics = false
+
+            try {
+                var emitted = false
+                fun execute(backend: Backend): RawEngineRun {
+                    val sessionRef = if (runtime.reuseSession) cache else null
+                    val runner = rawExecutor
+                    return if (runner != null) {
+                        runner.run(
+                            model,
+                            scaled,
+                            effectiveWindow,
+                            profile,
+                            runtime,
+                            backend,
+                            captureDiagnostics,
+                            blendMode,
+                            sampleEvery,
+                            sessionRef,
+                            cancelled
+                        ) { done, total ->
+                            emitted = true
+                            progress(done, total)
+                        }
+                    } else {
+                        Engine.run(
+                            model = model.file,
+                            source = scaled,
+                            tile = model.tile,
+                            window = effectiveWindow,
+                            offset = profile.offset,
+                            threads = runtime.threads,
+                            cancelled = cancelled,
+                            backend = backend,
+                            nativeLibraryDir = runtime.nativeLibraryDir,
+                            strict = runtime.strict,
+                            blendMode = blendMode,
+                            sampleEvery = sampleEvery,
+                            sessionCache = sessionRef,
+                            modelIdentity = model.sha256,
+                            diagnostics = captureDiagnostics
+                        ) { done, total ->
+                            emitted = true
+                            progress(done, total)
+                        }
+                    }
+                }
+
+                val raw = try {
+                    execute(chosen)
+                } catch (e: Exception) {
+                    // Only backend/session failures before visible tile progress can retry the whole page on CPU.
+                    if (
+                        !auto ||
+                        chosen != Backend.NPU ||
+                        emitted ||
+                        cancelled() ||
+                        (e !is OrtException && e !is BackendVerificationException)
+                    ) {
+                        throw e
+                    }
+                    cache.close()
+                    chosen = Backend.CPU
+                    fallback = "HTP initialization/first-tile verification failed: ${e.javaClass.simpleName}"
+                    execute(chosen)
+                }
+
+                var protectedInference: Bitmap? = null
+                var finalOutput: Bitmap? = null
+                var diagOriginal: Bitmap? = null
+                var diagRaw: Bitmap? = null
+                try {
+                    if (cancelled()) throw CancellationException("已取消")
+                    protectedInference = ContentProtection.apply(
+                        strategy = profile.contentProtection,
+                        inferenceOriginal = scaled,
+                        inferenceRestored = raw.result,
+                        scorePixels = null,
+                        capabilities = model.capabilities
+                    )
+                    val restoreStart = SystemClock.elapsedRealtime()
+                    finalOutput = OutputGrid.restoreToInput(
+                        inferenceResult = protectedInference,
+                        inputWidth = source.width,
+                        inputHeight = source.height,
+                        interpolation = profile.interpolation
+                    )
+                    val restoreGridMs = SystemClock.elapsedRealtime() - restoreStart
+                    if (cancelled()) throw CancellationException("已取消")
+
+                    val scaleReport = "输入图 ${source.width}×${source.height} → 推理 ${scaled.width}×${scaled.height} → 输出 ${finalOutput.width}×${finalOutput.height} | " +
+                        "${profile.scale}× | ${if (scaled === source) "无插值" else profile.interpolation.name} | " +
+                        "窗口 ${profile.window} → $effectiveWindow | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
+                    val fullLog = "$scaleReport\n${raw.log}" +
+                        (fallback?.let { "\n自动回退原因: $it" } ?: "")
+
+                    if (onDiagnostics != null) {
+                        diagOriginal = if (scaled === source) {
+                            checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false))
+                        } else {
+                            scaled
+                        }
+                        diagRaw = if (raw.result === finalOutput) {
+                            checkNotNull(raw.result.copy(Bitmap.Config.ARGB_8888, false))
+                        } else {
+                            raw.result
+                        }
+                        onDiagnostics(
+                            RestorationDiagnostics(
+                                inferenceOriginal = checkNotNull(diagOriginal),
+                                modelInput = checkNotNull(raw.preprocessed),
+                                inferenceRaw = checkNotNull(diagRaw),
+                                score = checkNotNull(raw.score),
+                                scaleMs = scaleMs,
+                                log = fullLog
+                            )
+                        )
+                        transferredScaledToDiagnostics = scaled !== source
+                        if (protectedInference !== raw.result && protectedInference !== finalOutput) {
+                            protectedInference.recycle()
+                        }
+                    } else {
+                        if (protectedInference !== raw.result && protectedInference !== finalOutput) {
+                            protectedInference.recycle()
+                        }
+                        if (raw.result !== finalOutput) {
+                            raw.result.recycle()
+                        }
+                        raw.preprocessed?.recycle()
+                        raw.score?.recycle()
+                    }
+
+                    val metadata = ExecutionMetadata(
+                        requestedBackend = requested,
+                        actualBackend = chosen,
+                        actualProviders = raw.providers,
+                        sessionHit = raw.sessionHit,
+                        wholeRunFallbackReason = fallback,
+                        totalMs = raw.totalMs,
+                        ortRunMs = raw.runMs,
+                        loadMs = raw.loadMs,
+                        prepMs = raw.prepMs,
+                        inferMs = raw.inferMs,
+                        scaleMs = scaleMs,
+                        restoreGridMs = restoreGridMs,
+                        tileCount = raw.tileCount,
+                        peakSampledPssMiB = raw.peakPssMiB,
+                        diagnosticSummary = fullLog
+                    )
+                    return RestorationOutput(
+                        bitmap = checkNotNull(finalOutput),
+                        effectiveConfig = EffectiveConfig(
+                            profile = profile,
+                            runtime = runtime,
+                            tile = model.tile,
+                            inputWidth = source.width,
+                            inputHeight = source.height,
+                            inferenceWidth = scaled.width,
+                            inferenceHeight = scaled.height,
+                            effectiveWindow = effectiveWindow
+                        ),
+                        execution = metadata,
+                        modelId = model.id,
+                        modelVersion = model.version,
+                        modelSha256 = model.sha256
+                    )
+                } catch (t: Throwable) {
+                    listOfNotNull(finalOutput, protectedInference, diagOriginal, diagRaw, raw.result, raw.preprocessed, raw.score)
+                        .filter { it !== source && it !== scaled }
+                        .distinct()
+                        .forEach { if (!it.isRecycled) it.recycle() }
+                    throw t
+                }
+            } finally {
+                if (scaled !== source && !transferredScaledToDiagnostics && !scaled.isRecycled) {
+                    scaled.recycle()
+                }
+            }
+        } finally {
+            active = false
+            scheduleIdle()
+        }
+    }
+
+    @Synchronized
+    fun releaseSession() {
+        guard()
+        cancelIdle()
+        cache.close()
+    }
+
+    @Synchronized
+    fun signal(signal: LifecycleSignal) {
+        guard()
+        if (!closed) {
+            releaseSession()
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        guard()
+        if (closed) return
+        closed = true
+        cancelIdle()
+        try {
+            cache.close()
+        } finally {
+            timer.shutdownNow()
+        }
+    }
+}

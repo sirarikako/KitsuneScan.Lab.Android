@@ -2,7 +2,7 @@ package com.kitsunescan.restoration
 
 import kotlin.math.*
 
-object Tiles {
+internal object Tiles {
     const val HALO = 64
     const val MARGIN = 32
     fun step(tile: Int): Int { require(tile == 256 || tile == 512); return tile - 2 * HALO }
