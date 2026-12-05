@@ -12,6 +12,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
+@OptIn(ExperimentalRestorationApi::class)
 object BackendDiagnostics {
     fun timestamp()=SimpleDateFormat("MM-dd HH:mm:ss.SSS",Locale.US).format(Date())
     // Small fixed Conv + Relu model with identity 1x1 convolution. No third-party weights.

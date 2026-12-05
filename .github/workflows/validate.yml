@@ -146,12 +146,14 @@ jobs:
         run: |
           python -m pip install numpy==1.26.4 Pillow==11.3.0 opencv-python-headless==4.11.0.86 onnx==1.16.2 pyzipper==0.3.6
           python scripts/synthetic_fixtures.py --out app/src/androidTest/assets/generated
+          mkdir -p engine-android/src/androidTest/assets/generated
+          cp app/src/androidTest/assets/generated/* engine-android/src/androidTest/assets/generated/
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Run native Android CPU smoke tests (Debug and R8 Release)
+      - name: Run native Android CPU smoke tests (Engine contract, Debug and R8 Release)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
@@ -159,7 +161,7 @@ jobs:
           target: google_apis
           disable-animations: true
           script: |
-            bash scripts/gradle-network-retry.sh :app:connectedStandardDebugAndroidTest
+            bash scripts/gradle-network-retry.sh :engine-android:connectedStandardDebugAndroidTest :app:connectedStandardDebugAndroidTest
             python scripts/verify_native.py app/build/outputs/apk/standard/debug/app-standard-debug.apk
             bash scripts/gradle-network-retry.sh -Pr8Test=true -Pandroid.testInstrumentationRunnerArguments.class=com.kitsunescan.lab.R8ReleaseSmokeTest :app:connectedStandardReleaseAndroidTest
       - name: Upload instrumented test report
@@ -167,5 +169,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-native-test-report
-          path: app/build/outputs/androidTest-results/connected/
+          path: |
+            engine-android/build/outputs/androidTest-results/connected/
+            app/build/outputs/androidTest-results/connected/
           if-no-files-found: warn

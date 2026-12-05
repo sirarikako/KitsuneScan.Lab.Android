@@ -16,8 +16,8 @@ android {
         applicationId = "com.kitsunescan.lab"
         minSdk = 33
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.2.7-scale-experiment"
+        versionCode = 10
+        versionName = "0.2.8-engine-contract"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-proguard-rules.pro")
     }

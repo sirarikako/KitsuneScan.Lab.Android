@@ -1,11 +1,27 @@
-# `:engine-android` 跨仓交付契约
+# `:engine-android` 跨仓交付与公开契约
 
 ## 职责与模块边界
-- `:engine-android`（包名 `com.kitsunescan.restoration`）是 Android 本地复原算法的唯一源码位置，仅包含模型加载、配置解析、前处理、推理、C++ JNI 分块融合、后处理、输出网格还原与 Session 管理。
+- `:engine-android`（包名 `com.kitsunescan.restoration`）是 Android 本地复原算法的唯一源码位置，仅包含模型加载、配置解析、前处理、推理、C++ JNI 分块融合、后处理、输出网格还原与 Session 管理；内部实现（`Engine`、`Tiles`、`TileBlend`、`NativeBlend`、`SessionCache`、`InferenceScaleAdapter`、`ContentProtection`）全部收紧为 `internal`，公开 API 不暴露任何 `com.kitsunescan.lab` 或 `LabResult` 类型。
 - `:lab-tools`（包名 `com.kitsunescan.lab.tools`）负责画质诊断 ZIP（`DiagnosticExport`）、连续稳定性统计（`RepeatBenchmark`）与硬件探针/本进程原生日志（`BackendDiagnostics`），不挂载到主仓。
-- `:app`（包名 `com.kitsunescan.lab`）是独立实验 App，负责实验 UI、基础最长边解码实验、模型及私有加密模型包导入。
+- `:app`（包名 `com.kitsunescan.lab`）是独立实验 App，负责实验 UI、基础最长边解码实验、模型及私有加密模型包导入，并统一调用 `AndroidRestorationEngine.restore()`。
 - Windows 仅保留在手动可选工作流 `pc-experiment.yml`；日常 Android CI 使用本仓独立的合成 ONNX 与参考实现生成测试样本，不依赖其他实验仓库。
 - 不提交第三方模型权重、密钥或个人扫描素材；模型授权与运行时授权分别独立审查。
+
+## 公开 API、输出网格对齐与实验隔离
+- **执行入口与线程模型**：
+  - `AndroidRestorationEngine.restore(model, source, profile, runtime, cancelled, progress)` 接收 `ModelPackage`（含 SHA-256 校验与 `ModelCapabilities`）、`ProcessingProfile`（含 `profileId`、`profileVersion`、`schemaVersion`）、`RuntimeConfig`（`BackendSelection.AUTO`/`EXPLICIT`、`Backend`、线程数、Session 复用、`nativeLibraryDir`）及调用方持有的原尺寸不透明输入 `Bitmap`。
+  - 调用为阻塞式，由调用方置于后台串行 worker；引擎实例内部对 `restore` / `releaseSession` / `signal(LifecycleSignal)` / `close` 加锁串行化，默认 120 秒空闲自动释放 Session 且绝不打断在途 Native/ORT 调用；禁止在进度或诊断回调内重入或释放引擎。
+  - 调用方持有输入 `source`（引擎只读、不修改、不回收）与返回的 `RestorationOutput.bitmap`。
+- **强制输入输出网格对齐（无开关）**：
+  - `:engine-android` 内部不提供 `maxEdge` 预缩小逻辑；若目标推理像素数超过 `OutputGrid.MAX_INFERENCE_PIXELS`（`12,000,000`），直接抛异常失败。
+  - 当 `profile.scale > 1.0` 时，内部放大推理完成后无条件调用 `OutputGrid.restoreToInput(...)` 还原至 `source.width × source.height`，因此 `RestorationOutput.bitmap` 宽高恒等于输入图像宽高。
+  - `EffectiveConfig.mapping` 记录实际整数宽高比（`inferenceScaleX` / `inferenceScaleY`）、半像素中心约定（`half_pixel`）与 `AlignmentSemantics.INPUT_GRID_RESTORED_CONTENT_UNVERIFIED`（尺寸还原不代表模型内容零形变）。`ContentProtection` 仅保留 L2 P2 原卷保护边界（默认 `NONE`），不与 `OutputGrid` 混用。
+- **后端选择与执行元数据**：
+  - `BackendSelection.AUTO` 优先尝试已具备 HTP 条件的 `Backend.NPU`，首块通过 ORT profiling 验证实际 EP；仅在尚未发出分块进度前，允许对明确的 `OrtException` / `BackendVerificationException` 执行整页 `Backend.CPU` 回退并记录 `wholeRunFallbackReason`。手动显式指定 `Backend.NPU` 或 `strict = true` 严禁静默回退。
+  - `ExecutionMetadata` 独立记录 `requestedBackend`、`actualBackend`、`actualProviders`（算子调用次数与耗时）、`wholeRunFallbackReason`、`fallbackOccurred`、`mixedExecution` 及 `verificationScope`（`current_session_first_tile` / `cached_session_first_tile`）。
+  - `EngineIdentity` 提供 `ID = "kitsunescan-android"`、`version = BuildConfig.ENGINE_VERSION`、`pipelineVersion = null`（首个真机验收版本冻结前保持 `null`）、`PIPELINE_VARIANT = "strnet2-l2-candidate-v1"`、`EXPERIMENTAL = true` 及支持的各独立 Schema 版本集合。
+- **`@ExperimentalRestorationApi` 编译期隔离**：
+  - `BlendMode` 对照、`sampleEvery`、推理尺度诊断图像回调（`RestorationDiagnostics`：`inferenceOriginal` / `modelInput` / `inferenceRaw` / `score`）以及未冻结多倍率实验构造 `ProcessingProfile.experimental(...)` 均标记 `@ExperimentalRestorationApi`（`RequiresOptIn.Level.ERROR`）。主仓不启用该注解，从编译期阻断实验旋钮误入正式链路。
 
 ## 跨仓源码交付（`git submodule` 钉死验收 Tag）
 - 不发布 GitHub Packages Maven 制品，不配置跨仓 Packages Token / PAT，也不维护独立的外部消费者工程。
@@ -38,6 +54,7 @@ ARM64 real-device acceptance: passed
 ```
 
 ## 当前验收状态
-- 合成 ONNX 推理、OpenCV 4.11 参考对照、分块融合一致性、模拟器 CPU smoke、R8 混淆执行与宿主 ELF/ZIP 16 KiB 门禁由 CI 自动验证（以对应 PR Actions 结果为准）。
-- ARM64 真机画质、内存、耗时与连续运行（含 OpenCV 4.12.0 升级后回归）：待真机实测验收。
+- 合成 ONNX 推理、OpenCV 4.11 参考对照、1×/1.5×/2×/2.5× 输出网格还原、自动回退/严格模式、取消与空闲释放、R8 混淆执行及宿主 ELF/ZIP 16 KiB 门禁由 CI 自动验证（以对应 PR Actions 结果为准）。
+- ARM64 真机画质、内存、耗时与连续运行（含 OpenCV 4.12.0 与 `OutputGrid.restoreToInput` 回归）：待真机实测验收。
+- 缩回输入网格插值候选（Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）：列为后续独立画质实验项，不在本次契约重构中变更算子。
 - QNN Runtime 与 STRnet2 权重再分发许可：未确认（见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)），禁止公开再分发。
