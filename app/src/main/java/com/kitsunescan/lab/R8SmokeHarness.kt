@@ -1,55 +1,27 @@
 package com.kitsunescan.lab
 
 import android.graphics.Bitmap
-import com.kitsunescan.restoration.BlendMode
-import com.kitsunescan.restoration.Engine
-import com.kitsunescan.restoration.InferenceScaleAdapter
-import com.kitsunescan.restoration.ScaleInterpolation
-import com.kitsunescan.restoration.SessionCache
+import com.kitsunescan.restoration.*
 import java.io.File
 
 /** Entry point kept for R8 release instrumentation smoke; engine internals remain obfuscated/inlined by R8. */
+@OptIn(ExperimentalRestorationApi::class)
 object R8SmokeHarness {
-    fun verifyMinifiedEngine(model: File, identity: String, source: Bitmap, tile: Int): Bitmap {
-        SessionCache().use { cache ->
-            val plan = InferenceScaleAdapter.plan(source.width, source.height, 0, 1.5)
-            val scaled = InferenceScaleAdapter.resize(source, plan, ScaleInterpolation.BICUBIC)
-            try {
-                val cold = Engine.run(
-                    model = model,
-                    source = scaled,
-                    tile = tile,
-                    window = 153,
-                    offset = 10,
-                    threads = 2,
-                    cancelled = { false },
-                    blendMode = BlendMode.NATIVE,
-                    sessionCache = cache,
-                    modelIdentity = identity
-                ) { _, _ -> }
-                check(!cold.sessionHit && cold.log.contains("CPUExecutionProvider"))
-                cold.preprocessed.recycle()
-                cold.score.recycle()
-                val warm = Engine.run(
-                    model = model,
-                    source = scaled,
-                    tile = tile,
-                    window = 153,
-                    offset = 10,
-                    threads = 2,
-                    cancelled = { false },
-                    blendMode = BlendMode.NATIVE,
-                    sessionCache = cache,
-                    modelIdentity = identity
-                ) { _, _ -> }
-                check(warm.sessionHit)
-                cold.result.recycle()
-                warm.preprocessed.recycle()
-                warm.score.recycle()
-                return warm.result
-            } finally {
-                if (scaled !== source) scaled.recycle()
-            }
+    fun verifyMinifiedEngine(modelFile: File, sha256: String, source: Bitmap, scale: Double): Bitmap {
+        AndroidRestorationEngine().use { engine ->
+            val model = ModelPackage("synthetic", "1", sha256, modelFile, 256)
+            val out = engine.restore(
+                model = model,
+                source = source,
+                profile = ProcessingProfile.experimental(scale = scale, scaleWindow = scale > 1.0),
+                runtime = RuntimeConfig(selection = BackendSelection.AUTO, threads = 2)
+            )
+            check(out.bitmap.width == source.width && out.bitmap.height == source.height)
+            check(out.effectiveConfig.outputWidth == source.width && out.effectiveConfig.outputHeight == source.height)
+            check(out.execution.actualBackend == Backend.CPU)
+            check(out.execution.fallbackOccurred)
+            check(out.execution.actualProviders.containsKey("CPUExecutionProvider"))
+            return out.bitmap
         }
     }
 }
