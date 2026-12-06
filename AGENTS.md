@@ -14,3 +14,6 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 - 不提交个人扫描图、第三方权重、密钥或实际处理结果。
 - 区分合成验证、模拟器验证、真实模型与真机性能；不得虚构测量值。
 - 保留原图，记录实际参数、后端及错误，不静默降级。
+- 每次 Android/CI 改动生成 APK 后，最终回复必须提供：当前分支、完整提交 SHA、CI 结果及实际 Actions 运行链接、实际 `versionName`/`versionCode`，并附本次验证通过的 APK 下载链接：
+  - `qnnExperimental` 私有 Release（仓库 `sirarikako/KitsuneScan.PrivateReleases`；`main` 对应 `lab-qnn-main`，同仓 PR/分支对应 `lab-qnn-dev`）：附 Release 页面链接（`https://github.com/sirarikako/KitsuneScan.PrivateReleases/releases/tag/<tag>`）及 Release 优先、Debug 随附的 `.apk` 直接下载链接（`https://github.com/sirarikako/KitsuneScan.PrivateReleases/releases/download/<tag>/kitsunescan-lab-qnnExperimental-release.apk` 与 `kitsunescan-lab-qnnExperimental-debug.apk`）。
+  - `standard` 公开 Artifact：附本次运行未过期 Artifact 的直接下载链接（`https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/<run_id>/artifacts/<artifact_id>`）。
