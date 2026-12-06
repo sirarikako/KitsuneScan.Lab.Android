@@ -48,7 +48,7 @@ kotlin {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
 }
 dependencies {
-    // Mutually exclusive runtime flavors. QNN remains Lab-only pending redistribution license review.
+    // Mutually exclusive runtime flavors. QNN builds are for personal use only and delivered privately (never uploaded as public artifacts).
     add("standardApi", "com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     add("qnnExperimentalApi", "com.microsoft.onnxruntime:onnxruntime-android-qnn:1.23.2")
     constraints {

@@ -1,11 +1,13 @@
 name: Android Lab P0
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: p0-${{ github.ref }}
+  group: p0-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
   cancel-in-progress: true
 jobs:
   android:
@@ -103,15 +105,41 @@ jobs:
             "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 -v 4 "$release_apk"
             python scripts/verify_native.py "$debug_apk" "$release_apk"
           fi
-      - name: Verify APK signing certificate
+      - name: Verify APK signing certificates
         run: |
           signer="$ANDROID_HOME/build-tools/37.0.0/apksigner"
           bash scripts/verify-apk-signing.sh "$signer" "app/build/outputs/apk/${{ matrix.runtime }}/debug/app-${{ matrix.runtime }}-debug.apk"
-      - uses: actions/upload-artifact@v4
+          bash scripts/verify-apk-signing.sh "$signer" "app/build/outputs/apk/${{ matrix.runtime }}/release/app-${{ matrix.runtime }}-release.apk"
+          rm -f "$RUNNER_TEMP/kitsunelab.p12"
+      - name: Upload public standard debug APK
+        if: matrix.runtime == 'standard'
+        uses: actions/upload-artifact@v4
         with:
           name: android-lab-${{ matrix.runtime }}-${{ steps.private_sign.outputs.available == 'true' && 'debug-fixed' || 'debug-ephemeral' }}
           path: app/build/outputs/apk/${{ matrix.runtime }}/debug/*.apk
           if-no-files-found: error
+      - name: Run private release uploader unit tests
+        if: matrix.runtime == 'qnnExperimental'
+        run: PYTHONPATH=scripts python scripts/test_private_release.py
+      - name: Upload qnnExperimental APKs to private release
+        if: >-
+          matrix.runtime == 'qnnExperimental' &&
+          github.repository == 'sirarikako/KitsuneScan.Lab.Android' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          PRIVATE_RELEASE_TOKEN: ${{ secrets.PRIVATE_RELEASE_TOKEN }}
+          PRIVATE_RELEASE_REPO: ${{ secrets.PRIVATE_RELEASE_REPO }}
+        run: |
+          python scripts/private_release.py \
+            --release-apk "app/build/outputs/apk/qnnExperimental/release/app-qnnExperimental-release.apk" \
+            --debug-apk "app/build/outputs/apk/qnnExperimental/debug/app-qnnExperimental-debug.apk" \
+            --tag-prefix "lab-qnn" \
+            --asset-prefix "kitsunescan-lab-qnnExperimental" \
+            --source-repo "${{ github.repository }}" \
+            --ref "${{ github.ref }}" \
+            --sha "${{ github.sha }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --signing-mode "${{ steps.private_sign.outputs.available == 'true' && 'fixed' || 'ephemeral' }}"
       - name: Remove runner signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/kitsunelab.p12"
