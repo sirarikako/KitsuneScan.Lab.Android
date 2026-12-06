@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: p0-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   android:
     strategy:
@@ -20,6 +20,9 @@ jobs:
           - runtime: qnnExperimental
             cap: QnnExperimental
       max-parallel: 1
+    concurrency:
+      group: ${{ matrix.runtime == 'qnnExperimental' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.ref == 'refs/heads/main' && 'private-release-lab-qnn-main' || 'private-release-lab-qnn-dev') || format('lab-{0}-{1}-{2}', matrix.runtime, github.ref, github.run_id) }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     env:
       LAB_MAVEN_MIRROR: 'true'
@@ -53,8 +56,13 @@ jobs:
           LAB_PRIVATE_CONFIG: ${{ secrets.LAB_PRIVATE_CONFIG }}
         run: python scripts/private_delivery.py sign --out "$RUNNER_TEMP/kitsunelab.p12"
       - name: Build, unit tests, lint and R8 release
+        env:
+          SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           bash scripts/gradle-network-retry.sh -Parm64Only=true \
+            -PciBuildNumber="${{ github.run_number }}" \
+            -PciBuildAttempt="${{ github.run_attempt }}" \
+            -PciGitSha="$SOURCE_SHA" \
             :engine-android:assemble${{ matrix.cap }}Release \
             :engine-android:test${{ matrix.cap }}DebugUnitTest \
             :engine-android:lint${{ matrix.cap }}Debug \
@@ -105,12 +113,31 @@ jobs:
             "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -P 16 -v 4 "$release_apk"
             python scripts/verify_native.py "$debug_apk" "$release_apk"
           fi
-      - name: Verify APK signing certificates
+      - name: Verify APK signing certificates and versions
+        id: apk_meta
         run: |
-          signer="$ANDROID_HOME/build-tools/37.0.0/apksigner"
-          bash scripts/verify-apk-signing.sh "$signer" "app/build/outputs/apk/${{ matrix.runtime }}/debug/app-${{ matrix.runtime }}-debug.apk"
-          bash scripts/verify-apk-signing.sh "$signer" "app/build/outputs/apk/${{ matrix.runtime }}/release/app-${{ matrix.runtime }}-release.apk"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          debug_apk="app/build/outputs/apk/${{ matrix.runtime }}/debug/app-${{ matrix.runtime }}-debug.apk"
+          release_apk="app/build/outputs/apk/${{ matrix.runtime }}/release/app-${{ matrix.runtime }}-release.apk"
+          bash scripts/verify-apk-signing.sh "$tools/apksigner" "$debug_apk"
+          bash scripts/verify-apk-signing.sh "$tools/apksigner" "$release_apk"
           rm -f "$RUNNER_TEMP/kitsunelab.p12"
+          debug_badging="$("$tools/aapt2" dump badging "$debug_apk")"
+          release_badging="$("$tools/aapt2" dump badging "$release_apk")"
+          debug_pkg="$(grep -m1 "^package:" <<< "$debug_badging" | sed -E "s/ platformBuildVersion.*$//")"
+          release_pkg="$(grep -m1 "^package:" <<< "$release_badging" | sed -E "s/ platformBuildVersion.*$//")"
+          if [ "$debug_pkg" != "$release_pkg" ]; then
+            echo "::error::Debug and Release APK package metadata mismatch: $debug_pkg vs $release_pkg"
+            exit 1
+          fi
+          version_code="$(sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" <<< "$release_pkg")"
+          version_name="$(sed -nE "s/.*versionName='([^']+)'.*/\1/p" <<< "$release_pkg")"
+          if [ -z "$version_code" ] || [ -z "$version_name" ]; then
+            echo "::error::Failed to parse version metadata from: $release_pkg"
+            exit 1
+          fi
+          echo "Verified APK version: versionName=$version_name versionCode=$version_code"
+          printf 'version_code=%s\nversion_name=%s\n' "$version_code" "$version_name" >> "$GITHUB_OUTPUT"
       - name: Upload public standard debug APK
         if: matrix.runtime == 'standard'
         uses: actions/upload-artifact@v4
@@ -125,11 +152,17 @@ jobs:
         if: >-
           matrix.runtime == 'qnnExperimental' &&
           github.repository == 'sirarikako/KitsuneScan.Lab.Android' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+          (github.event_name == 'push' ||
+           github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository))
         env:
           PRIVATE_RELEASE_TOKEN: ${{ secrets.PRIVATE_RELEASE_TOKEN }}
-          PRIVATE_RELEASE_REPO: ${{ secrets.PRIVATE_RELEASE_REPO }}
+          PRIVATE_RELEASE_REPO: ${{ secrets.PRIVATE_RELEASE_REPO || vars.PRIVATE_RELEASE_REPO }}
+          SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          SOURCE_REF: "${{ github.event_name == 'pull_request' && format('PR #{0} (refs/heads/{1})', github.event.pull_request.number, github.event.pull_request.head.ref) || github.ref }}"
         run: |
+          build_sha="$(git rev-parse HEAD)"
           python scripts/private_release.py \
             --release-apk "app/build/outputs/apk/qnnExperimental/release/app-qnnExperimental-release.apk" \
             --debug-apk "app/build/outputs/apk/qnnExperimental/debug/app-qnnExperimental-debug.apk" \
@@ -137,9 +170,15 @@ jobs:
             --asset-prefix "kitsunescan-lab-qnnExperimental" \
             --source-repo "${{ github.repository }}" \
             --ref "${{ github.ref }}" \
-            --sha "${{ github.sha }}" \
+            --source-ref "$SOURCE_REF" \
+            --sha "$SOURCE_SHA" \
+            --build-sha "$build_sha" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-            --signing-mode "${{ steps.private_sign.outputs.available == 'true' && 'fixed' || 'ephemeral' }}"
+            --signing-mode "${{ steps.private_sign.outputs.available == 'true' && 'fixed' || 'ephemeral' }}" \
+            --version-name "${{ steps.apk_meta.outputs.version_name }}" \
+            --version-code "${{ steps.apk_meta.outputs.version_code }}" \
+            --require-delivery \
+            --require-fixed-signing
       - name: Remove runner signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/kitsunelab.p12"

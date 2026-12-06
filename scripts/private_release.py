@@ -21,6 +21,8 @@ from typing import Callable, Mapping, Sequence
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 TAG_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 ASSET_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+BODY_VERSION_CODE_RE = re.compile(r"\bversionCode\s+`?([0-9]+)`?")
+TITLE_VERSION_CODE_RE = re.compile(r"\bvc([0-9]+)\b")
 
 
 def sha256_file(path: Path) -> str:
@@ -52,37 +54,85 @@ def validate_repo_slug(repo: str) -> str:
     return cleaned
 
 
-def resolve_release_target(tag_prefix: str, ref: str) -> tuple[str, str, bool]:
+def parse_version_code(raw: str) -> int | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if not cleaned.isdigit() or int(cleaned) <= 0:
+        raise ValueError(f"Invalid versionCode: {raw!r}")
+    return int(cleaned)
+
+
+def extract_release_version_code(name: str, body: str) -> int | None:
+    found: list[int] = []
+    for match in BODY_VERSION_CODE_RE.finditer(body or ""):
+        found.append(int(match.group(1)))
+    for match in TITLE_VERSION_CODE_RE.finditer(name or ""):
+        found.append(int(match.group(1)))
+    return max(found) if found else None
+
+
+def resolve_release_target(
+    tag_prefix: str,
+    ref: str,
+    *,
+    version_name: str = "",
+    version_code: str = "",
+) -> tuple[str, str, bool]:
     if not TAG_PREFIX_RE.fullmatch(tag_prefix):
         raise ValueError(f"Invalid tag prefix: {tag_prefix!r}")
-    if ref == "refs/heads/main":
-        return f"{tag_prefix}-main", "Lab QNN Experimental (main)", False
-    return f"{tag_prefix}-dev", "Lab QNN Experimental (dev)", True
+    is_main = ref == "refs/heads/main"
+    channel = "main" if is_main else "dev"
+    tag = f"{tag_prefix}-{channel}"
+    if version_name and version_code:
+        title = f"Lab QNN Experimental ({channel} · v{version_name} · vc{version_code})"
+    elif version_name:
+        title = f"Lab QNN Experimental ({channel} · v{version_name})"
+    else:
+        title = f"Lab QNN Experimental ({channel})"
+    return tag, title, not is_main
 
 
 def build_notes(
     *,
     source_repo: str,
-    ref: str,
+    source_ref: str,
     sha: str,
+    build_sha: str,
     run_url: str,
     signing_mode: str,
     timestamp_utc: str,
     hashes: Sequence[tuple[str, str]],
+    version_name: str = "",
+    version_code: str = "",
 ) -> str:
     lines = [
         "Personal-use QNN experimental Lab APKs (private delivery only; never published to public artifacts or releases).",
         "",
-        f"- Source repository: `{source_repo}`",
-        f"- Source ref: `{ref}`",
-        f"- Commit SHA: `{sha}`",
-        f"- Signing mode: `{signing_mode}`",
-        f"- Built at (UTC): `{timestamp_utc}`",
-        f"- Workflow run: {run_url}",
-        "",
-        "## SHA-256",
-        "```text",
     ]
+    if version_name or version_code:
+        lines.append(
+            f"- Version: `{version_name or 'unknown'}` (versionCode `{version_code or 'unknown'}`)"
+        )
+    lines.extend(
+        [
+            f"- Source repository: `{source_repo}`",
+            f"- Source ref: `{source_ref}`",
+            f"- Source commit SHA (PR HEAD / ref): `{sha}`",
+        ]
+    )
+    if build_sha:
+        lines.append(f"- Built checkout SHA: `{build_sha}`")
+    lines.extend(
+        [
+            f"- Signing mode: `{signing_mode}`",
+            f"- Built at (UTC): `{timestamp_utc}`",
+            f"- Workflow run: {run_url}",
+            "",
+            "## SHA-256",
+            "```text",
+        ]
+    )
     for filename, digest in hashes:
         lines.append(f"{digest}  {filename}")
     lines.append("```")
@@ -130,15 +180,41 @@ def publish_private_release(
     sha: str,
     run_url: str,
     signing_mode: str,
+    source_ref: str = "",
+    build_sha: str = "",
+    version_name: str = "",
+    version_code: str = "",
+    require_delivery: bool = False,
+    require_fixed_signing: bool = False,
     env: Mapping[str, str] | None = None,
     runner: Callable[[Sequence[str], Mapping[str, str]], subprocess.CompletedProcess[str]] = _default_runner,
 ) -> bool:
     src_env = os.environ if env is None else env
     token = src_env.get("PRIVATE_RELEASE_TOKEN", "").strip()
     raw_repo = src_env.get("PRIVATE_RELEASE_REPO", "").strip()
-    if not token or not raw_repo:
+    if not token and not raw_repo:
+        if require_delivery:
+            raise ValueError(
+                "Private QNN APK delivery is required on this trigger, but PRIVATE_RELEASE_TOKEN "
+                "and PRIVATE_RELEASE_REPO secrets are missing."
+            )
         print("Private release secrets absent; skipping private QNN APK upload.")
         return False
+    if not token:
+        raise ValueError("PRIVATE_RELEASE_REPO is configured, but PRIVATE_RELEASE_TOKEN secret is missing.")
+    if not raw_repo:
+        raise ValueError(
+            "PRIVATE_RELEASE_TOKEN is configured, but PRIVATE_RELEASE_REPO secret is missing "
+            "(expected repository secret in 'owner/repo' format)."
+        )
+    if require_fixed_signing and signing_mode != "fixed":
+        raise ValueError(
+            f"Refusing private release upload: fixed signing is required, got signing_mode={signing_mode!r}."
+        )
+
+    incoming_vc = parse_version_code(version_code)
+    if require_delivery and incoming_vc is None:
+        raise ValueError("Private QNN APK delivery requires a valid positive integer --version-code.")
 
     repo = validate_repo_slug(raw_repo)
     if not ASSET_PREFIX_RE.fullmatch(asset_prefix):
@@ -147,7 +223,14 @@ def publish_private_release(
         if not apk.is_file() or apk.stat().st_size == 0:
             raise FileNotFoundError(f"Missing or empty {label}: {apk}")
 
-    tag, title, is_prerelease = resolve_release_target(tag_prefix, ref)
+    display_ref = source_ref.strip() or ref
+    resolved_build_sha = build_sha.strip() or sha
+    tag, title, is_prerelease = resolve_release_target(
+        tag_prefix,
+        ref,
+        version_name=version_name,
+        version_code=version_code,
+    )
     secrets = (token, repo)
 
     gh_env = {k: v for k, v in src_env.items() if k != "GITHUB_TOKEN"}
@@ -172,12 +255,15 @@ def publish_private_release(
     hashes = [(release_name, release_hash), (debug_name, debug_hash)]
     notes = build_notes(
         source_repo=source_repo,
-        ref=ref,
+        source_ref=display_ref,
         sha=sha,
+        build_sha=resolved_build_sha,
         run_url=run_url,
         signing_mode=signing_mode,
         timestamp_utc=timestamp_utc,
         hashes=hashes,
+        version_name=version_name,
+        version_code=version_code,
     )
 
     with tempfile.TemporaryDirectory(prefix="private-release-") as tmp:
@@ -189,8 +275,12 @@ def publish_private_release(
 
         shutil.copy2(release_apk, staged_release)
         shutil.copy2(debug_apk, staged_debug)
+        version_meta = ""
+        if version_name or version_code:
+            version_meta = f" versionName={version_name} versionCode={version_code}"
         staged_checksums.write_text(
-            f"# source={source_repo} ref={ref} sha={sha} signing={signing_mode} built_utc={timestamp_utc}\n"
+            f"# source={source_repo} ref={display_ref} source_sha={sha} build_sha={resolved_build_sha}"
+            f"{version_meta} signing={signing_mode} built_utc={timestamp_utc}\n"
             f"{release_hash}  {release_name}\n"
             f"{debug_hash}  {debug_name}\n",
             encoding="utf-8",
@@ -200,12 +290,32 @@ def publish_private_release(
         assets = [str(staged_release), str(staged_debug), str(staged_checksums)]
         view = _run_gh(
             runner,
-            ["release", "view", tag, "-R", repo, "--json", "tagName"],
+            ["release", "view", tag, "-R", repo, "--json", "tagName,name,body"],
             gh_env,
             secrets,
             allow_failure=True,
         )
         if view.returncode == 0:
+            try:
+                existing = json.loads(view.stdout)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError("Failed to parse existing private release metadata.") from exc
+            existing_vc = extract_release_version_code(
+                str(existing.get("name") or ""),
+                str(existing.get("body") or ""),
+            )
+            if existing_vc is not None and incoming_vc is not None and incoming_vc <= existing_vc:
+                raise RuntimeError(
+                    f"Refusing to overwrite {tag}: incoming versionCode {incoming_vc} "
+                    f"is not newer than existing versionCode {existing_vc}."
+                )
+            # Upload assets before updating release title/notes so metadata never outruns binaries.
+            _run_gh(
+                runner,
+                ["release", "upload", tag, *assets, "-R", repo, "--clobber"],
+                gh_env,
+                secrets,
+            )
             edit_args = [
                 "release",
                 "edit",
@@ -222,12 +332,6 @@ def publish_private_release(
             else:
                 edit_args.extend(["--prerelease=false", "--latest"])
             _run_gh(runner, edit_args, gh_env, secrets)
-            _run_gh(
-                runner,
-                ["release", "upload", tag, *assets, "-R", repo, "--clobber"],
-                gh_env,
-                secrets,
-            )
             action = "updated"
         else:
             create_args = [
@@ -249,8 +353,9 @@ def publish_private_release(
             _run_gh(runner, create_args, gh_env, secrets)
             action = "created"
 
+    version_summary = f", version={version_name}(vc{version_code})" if version_name or version_code else ""
     print(
-        f"Private release {action}: tag={tag}, signing={signing_mode}, "
+        f"Private release {action}: tag={tag}{version_summary}, signing={signing_mode}, "
         f"assets={len(assets)} (target repository redacted)."
     )
     return True
@@ -264,9 +369,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--asset-prefix", required=True)
     p.add_argument("--source-repo", required=True)
     p.add_argument("--ref", required=True)
+    p.add_argument("--source-ref", default="")
     p.add_argument("--sha", required=True)
+    p.add_argument("--build-sha", default="")
     p.add_argument("--run-url", required=True)
     p.add_argument("--signing-mode", choices=("fixed", "ephemeral"), required=True)
+    p.add_argument("--version-name", default="")
+    p.add_argument("--version-code", default="")
+    p.add_argument("--require-delivery", action="store_true")
+    p.add_argument("--require-fixed-signing", action="store_true")
     args = p.parse_args(argv)
     try:
         publish_private_release(
@@ -276,9 +387,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             asset_prefix=args.asset_prefix,
             source_repo=args.source_repo,
             ref=args.ref,
+            source_ref=args.source_ref,
             sha=args.sha,
+            build_sha=args.build_sha,
             run_url=args.run_url,
             signing_mode=args.signing_mode,
+            version_name=args.version_name,
+            version_code=args.version_code,
+            require_delivery=args.require_delivery,
+            require_fixed_signing=args.require_fixed_signing,
         )
     except Exception as exc:
         print(f"::error::{exc}", file=sys.stderr)
