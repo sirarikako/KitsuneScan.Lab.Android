@@ -5,6 +5,18 @@ plugins {
 }
 val arm64Only = providers.gradleProperty("arm64Only").orNull == "true"
 val r8Test = providers.gradleProperty("r8Test").orNull == "true"
+val ciBuildNumber = providers.gradleProperty("ciBuildNumber").orNull?.toIntOrNull()?.takeIf { it > 0 }
+val ciBuildAttempt = providers.gradleProperty("ciBuildAttempt").orNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+val ciGitSha = providers.gradleProperty("ciGitSha").orNull?.trim()?.take(7)?.takeIf { it.matches(Regex("[0-9a-fA-F]{7}")) }
+val baseVersionCode = 10
+val baseVersionName = "0.2.8-engine-contract"
+val resolvedVersionCode = ciBuildNumber?.let { baseVersionCode + it * 10 + (ciBuildAttempt - 1) } ?: baseVersionCode
+val resolvedVersionName = if (ciBuildNumber != null) {
+    val buildTag = if (ciBuildAttempt > 1) "b$ciBuildNumber.$ciBuildAttempt" else "b$ciBuildNumber"
+    if (ciGitSha != null) "$baseVersionName+$buildTag.${ciGitSha.lowercase()}" else "$baseVersionName+$buildTag"
+} else {
+    baseVersionName
+}
 
 android {
     namespace = "com.kitsunescan.lab"
@@ -16,8 +28,8 @@ android {
         applicationId = "com.kitsunescan.lab"
         minSdk = 33
         targetSdk = 37
-        versionCode = 10
-        versionName = "0.2.8-engine-contract"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-proguard-rules.pro")
     }

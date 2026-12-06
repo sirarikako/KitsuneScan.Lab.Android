@@ -134,10 +134,13 @@ class PrivateReleaseTest(unittest.TestCase):
                 tag_prefix="lab-qnn",
                 asset_prefix="kitsunescan-lab-qnnExperimental",
                 source_repo="sirarikako/KitsuneScan.Lab.Android",
-                ref="refs/heads/feat/qnn-test",
+                ref="refs/pull/14/merge",
+                source_ref="PR #14 (refs/heads/feat/qnn-test)",
                 sha="d" * 40,
                 run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/4",
                 signing_mode="ephemeral",
+                version_name="0.2.8-engine-contract+b34.ddddddd",
+                version_code="350",
                 env={
                     "PRIVATE_RELEASE_TOKEN": "tok_secret_123",
                     "PRIVATE_RELEASE_REPO": "owner/secret-builds",
@@ -151,8 +154,13 @@ class PrivateReleaseTest(unittest.TestCase):
                 ["gh", "release", "edit"],
                 ["gh", "release", "upload"],
             ])
-            self.assertIn("lab-qnn-dev", runner.calls[2][0])
-            self.assertIn("--prerelease", runner.calls[2][0])
+            edit_cmd = runner.calls[2][0]
+            self.assertIn("lab-qnn-dev", edit_cmd)
+            self.assertIn("--prerelease", edit_cmd)
+            self.assertIn(
+                "Lab QNN Experimental (dev · v0.2.8-engine-contract+b34.ddddddd · vc350)",
+                edit_cmd,
+            )
             self.assertIn("--clobber", runner.calls[3][0])
 
     def test_redacts_secrets_in_errors(self):

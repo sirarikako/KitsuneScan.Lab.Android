@@ -52,37 +52,60 @@ def validate_repo_slug(repo: str) -> str:
     return cleaned
 
 
-def resolve_release_target(tag_prefix: str, ref: str) -> tuple[str, str, bool]:
+def resolve_release_target(
+    tag_prefix: str,
+    ref: str,
+    *,
+    version_name: str = "",
+    version_code: str = "",
+) -> tuple[str, str, bool]:
     if not TAG_PREFIX_RE.fullmatch(tag_prefix):
         raise ValueError(f"Invalid tag prefix: {tag_prefix!r}")
-    if ref == "refs/heads/main":
-        return f"{tag_prefix}-main", "Lab QNN Experimental (main)", False
-    return f"{tag_prefix}-dev", "Lab QNN Experimental (dev)", True
+    is_main = ref == "refs/heads/main"
+    channel = "main" if is_main else "dev"
+    tag = f"{tag_prefix}-{channel}"
+    if version_name and version_code:
+        title = f"Lab QNN Experimental ({channel} · v{version_name} · vc{version_code})"
+    elif version_name:
+        title = f"Lab QNN Experimental ({channel} · v{version_name})"
+    else:
+        title = f"Lab QNN Experimental ({channel})"
+    return tag, title, not is_main
 
 
 def build_notes(
     *,
     source_repo: str,
-    ref: str,
+    source_ref: str,
     sha: str,
     run_url: str,
     signing_mode: str,
     timestamp_utc: str,
     hashes: Sequence[tuple[str, str]],
+    version_name: str = "",
+    version_code: str = "",
 ) -> str:
     lines = [
         "Personal-use QNN experimental Lab APKs (private delivery only; never published to public artifacts or releases).",
         "",
-        f"- Source repository: `{source_repo}`",
-        f"- Source ref: `{ref}`",
-        f"- Commit SHA: `{sha}`",
-        f"- Signing mode: `{signing_mode}`",
-        f"- Built at (UTC): `{timestamp_utc}`",
-        f"- Workflow run: {run_url}",
-        "",
-        "## SHA-256",
-        "```text",
     ]
+    if version_name or version_code:
+        lines.append(
+            f"- Version: `{version_name or 'unknown'}` (versionCode `{version_code or 'unknown'}`)"
+        )
+    lines.extend(
+        [
+            f"- Source repository: `{source_repo}`",
+            f"- Source ref: `{source_ref}`",
+            f"- Commit SHA: `{sha}`",
+            f"- Signing mode: `{signing_mode}`",
+            f"- Built at (UTC): `{timestamp_utc}`",
+            f"- Workflow run: {run_url}",
+            "",
+            "## SHA-256",
+            "```text",
+        ]
+    )
     for filename, digest in hashes:
         lines.append(f"{digest}  {filename}")
     lines.append("```")
@@ -130,6 +153,9 @@ def publish_private_release(
     sha: str,
     run_url: str,
     signing_mode: str,
+    source_ref: str = "",
+    version_name: str = "",
+    version_code: str = "",
     env: Mapping[str, str] | None = None,
     runner: Callable[[Sequence[str], Mapping[str, str]], subprocess.CompletedProcess[str]] = _default_runner,
 ) -> bool:
@@ -147,7 +173,13 @@ def publish_private_release(
         if not apk.is_file() or apk.stat().st_size == 0:
             raise FileNotFoundError(f"Missing or empty {label}: {apk}")
 
-    tag, title, is_prerelease = resolve_release_target(tag_prefix, ref)
+    display_ref = source_ref.strip() or ref
+    tag, title, is_prerelease = resolve_release_target(
+        tag_prefix,
+        ref,
+        version_name=version_name,
+        version_code=version_code,
+    )
     secrets = (token, repo)
 
     gh_env = {k: v for k, v in src_env.items() if k != "GITHUB_TOKEN"}
@@ -172,12 +204,14 @@ def publish_private_release(
     hashes = [(release_name, release_hash), (debug_name, debug_hash)]
     notes = build_notes(
         source_repo=source_repo,
-        ref=ref,
+        source_ref=display_ref,
         sha=sha,
         run_url=run_url,
         signing_mode=signing_mode,
         timestamp_utc=timestamp_utc,
         hashes=hashes,
+        version_name=version_name,
+        version_code=version_code,
     )
 
     with tempfile.TemporaryDirectory(prefix="private-release-") as tmp:
@@ -189,8 +223,11 @@ def publish_private_release(
 
         shutil.copy2(release_apk, staged_release)
         shutil.copy2(debug_apk, staged_debug)
+        version_meta = ""
+        if version_name or version_code:
+            version_meta = f" versionName={version_name} versionCode={version_code}"
         staged_checksums.write_text(
-            f"# source={source_repo} ref={ref} sha={sha} signing={signing_mode} built_utc={timestamp_utc}\n"
+            f"# source={source_repo} ref={display_ref} sha={sha}{version_meta} signing={signing_mode} built_utc={timestamp_utc}\n"
             f"{release_hash}  {release_name}\n"
             f"{debug_hash}  {debug_name}\n",
             encoding="utf-8",
@@ -249,8 +286,9 @@ def publish_private_release(
             _run_gh(runner, create_args, gh_env, secrets)
             action = "created"
 
+    version_summary = f", version={version_name}(vc{version_code})" if version_name or version_code else ""
     print(
-        f"Private release {action}: tag={tag}, signing={signing_mode}, "
+        f"Private release {action}: tag={tag}{version_summary}, signing={signing_mode}, "
         f"assets={len(assets)} (target repository redacted)."
     )
     return True
@@ -264,9 +302,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--asset-prefix", required=True)
     p.add_argument("--source-repo", required=True)
     p.add_argument("--ref", required=True)
+    p.add_argument("--source-ref", default="")
     p.add_argument("--sha", required=True)
     p.add_argument("--run-url", required=True)
     p.add_argument("--signing-mode", choices=("fixed", "ephemeral"), required=True)
+    p.add_argument("--version-name", default="")
+    p.add_argument("--version-code", default="")
     args = p.parse_args(argv)
     try:
         publish_private_release(
@@ -276,9 +317,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             asset_prefix=args.asset_prefix,
             source_repo=args.source_repo,
             ref=args.ref,
+            source_ref=args.source_ref,
             sha=args.sha,
             run_url=args.run_url,
             signing_mode=args.signing_mode,
+            version_name=args.version_name,
+            version_code=args.version_code,
         )
     except Exception as exc:
         print(f"::error::{exc}", file=sys.stderr)
