@@ -27,11 +27,15 @@ internal data class RawEngineRun(
     val tileCount: Int,
     val peakPssMiB: Long,
     val sessionHit: Boolean,
-    val providers: Map<String, ProviderStats>
+    val providers: Map<String, ProviderStats>,
+    val binaryReference: BinaryReference? = null,
+    val whiteBackground: Int? = null
 )
 
 @OptIn(ExperimentalRestorationApi::class)
 internal object Engine {
+    private const val THRESHOLD_WHITE = 255
+
     fun run(
         model: File,
         source: Bitmap,
@@ -49,6 +53,8 @@ internal object Engine {
         modelIdentity: String = "",
         diagnostics: Boolean = true,
         profileCacheDir: File? = null,
+        referenceWidth: Int = source.width,
+        referenceHeight: Int = source.height,
         progress: (Int, Int) -> Unit
     ): RawEngineRun {
         require(sampleEvery in listOf(1, 8))
@@ -95,7 +101,7 @@ internal object Engine {
             Imgproc.adaptiveThreshold(
                 gray,
                 binary,
-                255.0,
+                THRESHOLD_WHITE.toDouble(),
                 Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
                 Imgproc.THRESH_BINARY,
                 window,
@@ -114,6 +120,12 @@ internal object Engine {
             gray.release()
             binary.release()
             previewRgba.release()
+        }
+        val reference = try {
+            BinaryReference.fromThreshold(input, w, h, referenceWidth, referenceHeight, cancelled)
+        } catch (failure: Throwable) {
+            pre?.recycle()
+            throw failure
         }
         val prepMs = SystemClock.elapsedRealtime() - prepStart
         var loadMs = 0L
@@ -300,7 +312,9 @@ internal object Engine {
             tileCount = done,
             peakPssMiB = peakPss / 1048576,
             sessionHit = sessionHit,
-            providers = checkNotNull(trace).providers.toMap()
+            providers = checkNotNull(trace).providers.toMap(),
+            binaryReference = reference,
+            whiteBackground = THRESHOLD_WHITE
         )
     }
 }

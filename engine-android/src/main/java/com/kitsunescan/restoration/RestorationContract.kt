@@ -358,9 +358,13 @@ data class RestorationOutput(
     val execution: ExecutionMetadata,
     val modelId: String,
     val modelVersion: String,
-    val modelSha256: String
+    val modelSha256: String,
+    val binaryReference: BinaryReference? = null,
+    val whiteBackground: Int? = null
 ) {
     init {
+        require(binaryReference == null || (binaryReference.width == bitmap.width && binaryReference.height == bitmap.height))
+        require(whiteBackground == null || whiteBackground in 0..255)
         require(
             bitmap.width == effectiveConfig.inputWidth &&
                 bitmap.height == effectiveConfig.inputHeight
@@ -666,7 +670,9 @@ class AndroidRestorationEngine internal constructor(
                             sessionCache = sessionRef,
                             modelIdentity = model.sha256,
                             diagnostics = captureDiagnostics,
-                            profileCacheDir = runtime.cacheDir
+                            profileCacheDir = runtime.cacheDir,
+                            referenceWidth = source.width,
+                            referenceHeight = source.height
                         ) { done, total ->
                             emitted = true
                             progress(done, total)
@@ -790,7 +796,9 @@ class AndroidRestorationEngine internal constructor(
                         execution = metadata,
                         modelId = model.id,
                         modelVersion = model.version,
-                        modelSha256 = model.sha256
+                        modelSha256 = model.sha256,
+                        binaryReference = raw.binaryReference,
+                        whiteBackground = raw.whiteBackground
                     )
                 } catch (t: Throwable) {
                     listOfNotNull(finalOutput, protectedInference, diagOriginal, diagRaw, raw.result, raw.preprocessed, raw.score)

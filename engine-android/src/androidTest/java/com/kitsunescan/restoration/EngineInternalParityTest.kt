@@ -49,7 +49,16 @@ class EngineInternalParityTest {
                 assertEquals((1..Tiles.count(source.width, source.height, tile)).toList(), updates)
                 assertTrue(result.log.contains("CPUExecutionProvider"))
                 assertTrue(result.log.contains("ORT.run"))
-                assertPixels(bitmap("$tile-pre.png"), checkNotNull(result.preprocessed), 0)
+                val expectedBinary = bitmap("$tile-pre.png")
+                assertPixels(expectedBinary, checkNotNull(result.preprocessed), 0)
+                assertEquals(255, result.whiteBackground)
+                val reference = checkNotNull(result.binaryReference)
+                assertEquals(expectedBinary.width, reference.width)
+                assertEquals(expectedBinary.height, reference.height)
+                for (y in 0 until reference.height) for (x in 0 until reference.width) {
+                    assertEquals(expectedBinary.getPixel(x, y) == android.graphics.Color.BLACK, reference.isBlack(x, y))
+                }
+                expectedBinary.recycle()
                 assertPixels(bitmap("$tile-result.png"), result.result, 1)
                 assertPixels(bitmap("$tile-score.png"), checkNotNull(result.score), 1)
                 try {
