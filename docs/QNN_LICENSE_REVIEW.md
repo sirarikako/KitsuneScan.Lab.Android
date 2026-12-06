@@ -85,7 +85,7 @@ Qualcomm 官方 SDK 是已验证可公开取得 Android QNN Runtime 的渠道。
 ## 8. 推荐方案
 
 1. 当前默认构建继续使用 `standard`，作为 CPU/模拟器验证基线；不代表个人日用目标仅限 CPU。`qnnExperimental` 维持现有 Lab 隔离及锁定版本，仅在可适用许可下开展范围明确的开发和基准验证。涉及未明确许可的实际使用仍待澄清；公开分发不属于项目需求。个人 QNN 接入在适用许可允许范围内另行实施，不为文档用途设计 App 限制。 [工程交付记录][delivery]
-2. 若后续评估个人日用 QNN 构建，优先取得以具体制品和用途为对象的书面答复，复核最终 APK/AAB 的运行时清单及声明，完成 ARM64 真机 HTP 验收，并保证含受限制品的 APK 仅经合法本地或确认仅本人可访问的渠道交付。Maven 与官方 SDK 均可作为候选来源。Plugin EP 可作为后续技术选项，运行时授权议题仍独立处理。
+2. 若后续评估个人日用 QNN 构建，优先澄清实际个人使用的许可疑问，复核个人安装 APK 的运行时清单及声明，完成 ARM64 真机 HTP 验收，并保证含受限制品的 APK 仅经合法本地或确认仅本人可访问的渠道交付。Maven 与官方 SDK 均可作为候选来源。Plugin EP 可作为后续技术选项，运行时授权议题仍独立处理。
 3. STRnet2 / STRAIDR 权重独立审核。只有在权重授权另行落实后，才可考虑纳入仓库、APK 或公开下载清单。 [上一版调查][prior-review]
 
 [runtime-metadata]: https://repo.maven.apache.org/maven2/com/qualcomm/qti/qnn-runtime/maven-metadata.xml
