@@ -4,6 +4,12 @@
 
 四个指定 Maven 版本均存在，四个 AAR 实际附带同一份 **AI Stack License**，授权方为 **Qualcomm Technologies, Inc.（QTI）**。对应的四个 Qualcomm QAIRT Community SDK ZIP 内，许可证及第三方声明与对应 Maven AAR 逐字节相同。Maven POM 则指向由 **Qualcomm Innovation Center, Inc.（QuIC）** 授权的 **AI Model Hub License**。两份协议对教育及职业培训的处理不同。个人试卷复习的适用性和本项目公开 APK 的分发条件，仍需 Qualcomm 书面确认。 [Maven Central 版本元数据][runtime-metadata] · [QAIRT Community SDK 官方目录][sdk-catalog] · [POM 链接的官方 PDF][hub-pdf]
 
+## 项目定位及本报告执行边界（2026-12-06 补充）
+
+KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫描及图像处理工具，不出售、不向他人提供、不公开发行或上架。扫描与去手写等能力不绑定教育、办公或其他行业，不依据文档内容、类型或实际用途审查或限制功能及 AI 后端。正常图像处理、设备/模型兼容性验证及隐私保护不受此约束。开发者及实际使用者仍须遵守适用第三方许可；通用工具定位、个人及离线使用不构成许可豁免。
+
+下文制品哈希、许可证条款比较及尚待确认的问题为原始调查证据，保留以供追溯。公开 APK、商业销售、应用商店及下游再许可不属于当前需求；相关问题仅在未来改变项目定位时重新评估，不作为当前开发门禁。POM 与包内许可冲突、官方 SDK 附加条款及实际个人使用权限仍待澄清，不能以通用工具定位推定获得授权。App 不实施基于文档内容、类型或用途的审查或后端限制；实际使用者自行遵守许可。现阶段仅在适用许可允许范围内推进技术开发、基准及个人构建，保留实际制品声明；未经授权不分发受限制品。当前构建策略保持不变。
+
 ## 1. Maven Central 制品核验
 
 从 Maven Central 下载 `com.qualcomm.qti:qnn-runtime` 各版本的原始 POM 和 AAR，校验发布的 `.sha1`，再对原始文件和 AAR 根目录解压出的 `LICENSE.pdf`、`NOTICE.txt` 分别计算 SHA-256。四个 AAR 均通过 ZIP 成员 CRC 检查。下表每个版本的链接均指向原始 POM 与 AAR 所在目录。 [Maven Central 版本元数据][runtime-metadata]
@@ -78,8 +84,8 @@ Qualcomm 官方 SDK 是已验证可公开取得 Android QNN Runtime 的渠道。
 
 ## 8. 推荐方案
 
-1. 正式版本继续使用 `standard`。`qnnExperimental` 维持现有 Lab 隔离及锁定版本，仅在可适用许可下开展范围明确的开发和基准验证。涉及试卷复习的 QNN 实验和正式 QNN APK 分发，等待 Qualcomm 书面确认和用户批准。 [工程交付记录][delivery]
-2. 若后续获准评估生产方案，优先取得以具体制品和用途为对象的书面答复，复核最终 APK/AAB 的运行时清单及声明，完成 ARM64 真机 HTP 验收。Maven 与官方 SDK 均可作为候选来源。Plugin EP 可作为后续技术选项，运行时授权议题仍独立处理。
+1. 当前默认构建继续使用 `standard`，作为 CPU/模拟器验证基线；不代表个人日用目标仅限 CPU。`qnnExperimental` 维持现有 Lab 隔离及锁定版本，仅在可适用许可下开展范围明确的开发和基准验证。涉及未明确许可的实际使用仍待澄清；公开分发不属于项目需求。个人 QNN 接入在适用许可允许范围内另行实施，不为文档用途设计 App 限制。 [工程交付记录][delivery]
+2. 若后续评估个人日用 QNN 构建，优先取得以具体制品和用途为对象的书面答复，复核最终 APK/AAB 的运行时清单及声明，完成 ARM64 真机 HTP 验收，并保证含受限制品的 APK 仅经合法本地或确认仅本人可访问的渠道交付。Maven 与官方 SDK 均可作为候选来源。Plugin EP 可作为后续技术选项，运行时授权议题仍独立处理。
 3. STRnet2 / STRAIDR 权重独立审核。只有在权重授权另行落实后，才可考虑纳入仓库、APK 或公开下载清单。 [上一版调查][prior-review]
 
 [runtime-metadata]: https://repo.maven.apache.org/maven2/com/qualcomm/qti/qnn-runtime/maven-metadata.xml
