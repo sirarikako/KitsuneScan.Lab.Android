@@ -21,6 +21,8 @@ from typing import Callable, Mapping, Sequence
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 TAG_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 ASSET_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+BODY_VERSION_CODE_RE = re.compile(r"\bversionCode\s+`?([0-9]+)`?")
+TITLE_VERSION_CODE_RE = re.compile(r"\bvc([0-9]+)\b")
 
 
 def sha256_file(path: Path) -> str:
@@ -52,6 +54,24 @@ def validate_repo_slug(repo: str) -> str:
     return cleaned
 
 
+def parse_version_code(raw: str) -> int | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if not cleaned.isdigit() or int(cleaned) <= 0:
+        raise ValueError(f"Invalid versionCode: {raw!r}")
+    return int(cleaned)
+
+
+def extract_release_version_code(name: str, body: str) -> int | None:
+    found: list[int] = []
+    for match in BODY_VERSION_CODE_RE.finditer(body or ""):
+        found.append(int(match.group(1)))
+    for match in TITLE_VERSION_CODE_RE.finditer(name or ""):
+        found.append(int(match.group(1)))
+    return max(found) if found else None
+
+
 def resolve_release_target(
     tag_prefix: str,
     ref: str,
@@ -78,6 +98,7 @@ def build_notes(
     source_repo: str,
     source_ref: str,
     sha: str,
+    build_sha: str,
     run_url: str,
     signing_mode: str,
     timestamp_utc: str,
@@ -97,7 +118,13 @@ def build_notes(
         [
             f"- Source repository: `{source_repo}`",
             f"- Source ref: `{source_ref}`",
-            f"- Commit SHA: `{sha}`",
+            f"- Source commit SHA (PR HEAD / ref): `{sha}`",
+        ]
+    )
+    if build_sha:
+        lines.append(f"- Built checkout SHA: `{build_sha}`")
+    lines.extend(
+        [
             f"- Signing mode: `{signing_mode}`",
             f"- Built at (UTC): `{timestamp_utc}`",
             f"- Workflow run: {run_url}",
@@ -154,8 +181,11 @@ def publish_private_release(
     run_url: str,
     signing_mode: str,
     source_ref: str = "",
+    build_sha: str = "",
     version_name: str = "",
     version_code: str = "",
+    require_delivery: bool = False,
+    require_fixed_signing: bool = False,
     env: Mapping[str, str] | None = None,
     runner: Callable[[Sequence[str], Mapping[str, str]], subprocess.CompletedProcess[str]] = _default_runner,
 ) -> bool:
@@ -163,6 +193,11 @@ def publish_private_release(
     token = src_env.get("PRIVATE_RELEASE_TOKEN", "").strip()
     raw_repo = src_env.get("PRIVATE_RELEASE_REPO", "").strip()
     if not token and not raw_repo:
+        if require_delivery:
+            raise ValueError(
+                "Private QNN APK delivery is required on this trigger, but PRIVATE_RELEASE_TOKEN "
+                "and PRIVATE_RELEASE_REPO secrets are missing."
+            )
         print("Private release secrets absent; skipping private QNN APK upload.")
         return False
     if not token:
@@ -172,6 +207,14 @@ def publish_private_release(
             "PRIVATE_RELEASE_TOKEN is configured, but PRIVATE_RELEASE_REPO secret is missing "
             "(expected repository secret in 'owner/repo' format)."
         )
+    if require_fixed_signing and signing_mode != "fixed":
+        raise ValueError(
+            f"Refusing private release upload: fixed signing is required, got signing_mode={signing_mode!r}."
+        )
+
+    incoming_vc = parse_version_code(version_code)
+    if require_delivery and incoming_vc is None:
+        raise ValueError("Private QNN APK delivery requires a valid positive integer --version-code.")
 
     repo = validate_repo_slug(raw_repo)
     if not ASSET_PREFIX_RE.fullmatch(asset_prefix):
@@ -181,6 +224,7 @@ def publish_private_release(
             raise FileNotFoundError(f"Missing or empty {label}: {apk}")
 
     display_ref = source_ref.strip() or ref
+    resolved_build_sha = build_sha.strip() or sha
     tag, title, is_prerelease = resolve_release_target(
         tag_prefix,
         ref,
@@ -213,6 +257,7 @@ def publish_private_release(
         source_repo=source_repo,
         source_ref=display_ref,
         sha=sha,
+        build_sha=resolved_build_sha,
         run_url=run_url,
         signing_mode=signing_mode,
         timestamp_utc=timestamp_utc,
@@ -234,7 +279,8 @@ def publish_private_release(
         if version_name or version_code:
             version_meta = f" versionName={version_name} versionCode={version_code}"
         staged_checksums.write_text(
-            f"# source={source_repo} ref={display_ref} sha={sha}{version_meta} signing={signing_mode} built_utc={timestamp_utc}\n"
+            f"# source={source_repo} ref={display_ref} source_sha={sha} build_sha={resolved_build_sha}"
+            f"{version_meta} signing={signing_mode} built_utc={timestamp_utc}\n"
             f"{release_hash}  {release_name}\n"
             f"{debug_hash}  {debug_name}\n",
             encoding="utf-8",
@@ -244,12 +290,32 @@ def publish_private_release(
         assets = [str(staged_release), str(staged_debug), str(staged_checksums)]
         view = _run_gh(
             runner,
-            ["release", "view", tag, "-R", repo, "--json", "tagName"],
+            ["release", "view", tag, "-R", repo, "--json", "tagName,name,body"],
             gh_env,
             secrets,
             allow_failure=True,
         )
         if view.returncode == 0:
+            try:
+                existing = json.loads(view.stdout)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError("Failed to parse existing private release metadata.") from exc
+            existing_vc = extract_release_version_code(
+                str(existing.get("name") or ""),
+                str(existing.get("body") or ""),
+            )
+            if existing_vc is not None and incoming_vc is not None and incoming_vc <= existing_vc:
+                raise RuntimeError(
+                    f"Refusing to overwrite {tag}: incoming versionCode {incoming_vc} "
+                    f"is not newer than existing versionCode {existing_vc}."
+                )
+            # Upload assets before updating release title/notes so metadata never outruns binaries.
+            _run_gh(
+                runner,
+                ["release", "upload", tag, *assets, "-R", repo, "--clobber"],
+                gh_env,
+                secrets,
+            )
             edit_args = [
                 "release",
                 "edit",
@@ -266,12 +332,6 @@ def publish_private_release(
             else:
                 edit_args.extend(["--prerelease=false", "--latest"])
             _run_gh(runner, edit_args, gh_env, secrets)
-            _run_gh(
-                runner,
-                ["release", "upload", tag, *assets, "-R", repo, "--clobber"],
-                gh_env,
-                secrets,
-            )
             action = "updated"
         else:
             create_args = [
@@ -311,10 +371,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--ref", required=True)
     p.add_argument("--source-ref", default="")
     p.add_argument("--sha", required=True)
+    p.add_argument("--build-sha", default="")
     p.add_argument("--run-url", required=True)
     p.add_argument("--signing-mode", choices=("fixed", "ephemeral"), required=True)
     p.add_argument("--version-name", default="")
     p.add_argument("--version-code", default="")
+    p.add_argument("--require-delivery", action="store_true")
+    p.add_argument("--require-fixed-signing", action="store_true")
     args = p.parse_args(argv)
     try:
         publish_private_release(
@@ -326,10 +389,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             ref=args.ref,
             source_ref=args.source_ref,
             sha=args.sha,
+            build_sha=args.build_sha,
             run_url=args.run_url,
             signing_mode=args.signing_mode,
             version_name=args.version_name,
             version_code=args.version_code,
+            require_delivery=args.require_delivery,
+            require_fixed_signing=args.require_fixed_signing,
         )
     except Exception as exc:
         print(f"::error::{exc}", file=sys.stderr)
