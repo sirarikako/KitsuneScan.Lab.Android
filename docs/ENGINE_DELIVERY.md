@@ -61,6 +61,7 @@ ARM64 real-device acceptance: passed
 
 ## 当前验收状态
 - 合成 ONNX 推理、OpenCV 4.11 参考对照、1×/1.5×/2×/2.5× 输出网格还原、自动回退/严格模式、取消与空闲释放、R8 混淆执行及宿主 ELF/ZIP 16 KiB 门禁由 CI 自动验证（以对应 PR Actions 结果为准）。
-- ARM64 真机画质、内存、耗时与连续运行（含 OpenCV 4.12.0 与 `OutputGrid.restoreToInput` 回归）：待真机实测验收。
-- 缩回输入网格插值候选（Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）：列为后续独立画质实验项，不在本次契约重构中变更算子。
+- `engine-v1.0.0-rc1` 个人自用固定基线档案见 [docs/releases/engine-v1.0.0-rc1.md](releases/engine-v1.0.0-rc1.md)（已通过主 App 真机 QNN HTP 冒烟可用确认，供主仓钉死版本以隔离后续 Lab 实验）。
+- ARM64 真机连续 10 轮量化耗时/PSS/画质对比（OpenCV 4.12.0 与 `OutputGrid.restoreToInput` 正式 `engine-v1.0.0` 冻结项）：后续按需补测。
+- 缩回输入网格插值候选（Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）：列为后续独立画质实验项，不在本次契约冻结中变更算子。
 - QNN Runtime 与 STRnet2 权重实际使用许可分别审核（见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)），仍有未确认事项；不公开分发受限制品，不以公众发行授权阻塞许可允许的开发。
