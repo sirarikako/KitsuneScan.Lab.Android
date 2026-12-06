@@ -62,6 +62,26 @@ class PrivateReleaseTest(unittest.TestCase):
             self.assertFalse(uploaded)
             self.assertEqual(runner.calls, [])
 
+    def test_fails_when_only_one_secret_is_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rel, dbg = self._make_apks(Path(tmp))
+            runner = FakeRunner()
+            with self.assertRaisesRegex(ValueError, "PRIVATE_RELEASE_REPO secret is missing"):
+                pr.publish_private_release(
+                    release_apk=rel,
+                    debug_apk=dbg,
+                    tag_prefix="lab-qnn",
+                    asset_prefix="kitsunescan-lab-qnnExperimental",
+                    source_repo="sirarikako/KitsuneScan.Lab.Android",
+                    ref="refs/heads/main",
+                    sha="a" * 40,
+                    run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/1",
+                    signing_mode="fixed",
+                    env={"PRIVATE_RELEASE_TOKEN": "tok_secret_123"},
+                    runner=runner,
+                )
+            self.assertEqual(runner.calls, [])
+
     def test_refuses_public_target_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             rel, dbg = self._make_apks(Path(tmp))

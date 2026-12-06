@@ -162,9 +162,16 @@ def publish_private_release(
     src_env = os.environ if env is None else env
     token = src_env.get("PRIVATE_RELEASE_TOKEN", "").strip()
     raw_repo = src_env.get("PRIVATE_RELEASE_REPO", "").strip()
-    if not token or not raw_repo:
+    if not token and not raw_repo:
         print("Private release secrets absent; skipping private QNN APK upload.")
         return False
+    if not token:
+        raise ValueError("PRIVATE_RELEASE_REPO is configured, but PRIVATE_RELEASE_TOKEN secret is missing.")
+    if not raw_repo:
+        raise ValueError(
+            "PRIVATE_RELEASE_TOKEN is configured, but PRIVATE_RELEASE_REPO secret is missing "
+            "(expected repository secret in 'owner/repo' format)."
+        )
 
     repo = validate_repo_slug(raw_repo)
     if not ASSET_PREFIX_RE.fullmatch(asset_prefix):
