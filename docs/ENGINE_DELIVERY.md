@@ -1,4 +1,8 @@
-# `:engine-android` 跨仓交付与公开契约
+# `:engine-android` 跨仓交付与公开 API 契约
+
+KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫描及图像处理工具，不出售、不向他人提供、不公开发行或上架。扫描与去手写等能力不绑定教育、办公或其他行业，不依据文档内容、类型或实际用途审查或限制功能及 AI 后端。正常图像处理、设备/模型兼容性验证及隐私保护不受此约束。开发者及实际使用者仍须遵守适用第三方许可；通用工具定位、个人及离线使用不构成许可豁免。
+
+本文件的公开 API 指模块间可调用接口，正式/生产 Release 与内部验收 tag 指本人使用的稳定基线，不代表向公众发行。保留跨仓版本固定、可复现构建、真机验收及数据兼容；不以商业发行、应用商店或下游用户审批作为开发门禁。
 
 ## 职责与模块边界
 - `:engine-android`（包名 `com.kitsunescan.restoration`）是 Android 本地复原算法的唯一源码位置，仅包含模型加载、配置解析、前处理、推理、C++ JNI 分块融合、后处理、输出网格还原与 Session 管理；内部实现（`Engine`、`Tiles`、`TileBlend`、`NativeBlend`、`SessionCache`、`InferenceScaleAdapter`、`ContentProtection`）全部收紧为 `internal`，公开 API 不暴露任何 `com.kitsunescan.lab` 或 `LabResult` 类型。
@@ -38,7 +42,7 @@
 - 工具链对齐主仓：Gradle `9.9.2`、AGP `9.5.3`（内置 Kotlin 支持，子模块不声明 `org.jetbrains.kotlin.android` 插件且不硬编码插件版本）、Kotlin `2.4.21`、`compileSdk 37.1`、JVM target `17`、CI JDK `21`、NDK `27.2.12479018`、CMake `3.22.1`。`:engine-android` 保持 `minSdk = 33`，兼顾实验设备并满足主仓 `minSdk 36` 合并要求。
 - `:engine-android` 通过 `runtime` Product Flavor 隔离运行依赖与 ABI：
   - `standard`（默认）：`com.microsoft.onnxruntime:onnxruntime-android:1.22.0` + `org.opencv:opencv:4.12.0`，支持 `arm64-v8a` 与 `x86_64`（保障 API 36 `x86_64` 模拟器运行真实合成模型 smoke）。主仓通过 `missingDimensionStrategy("runtime", "standard")` 固定消费合规变体。
-  - `qnnExperimental`：`com.microsoft.onnxruntime:onnxruntime-android-qnn:1.23.2`（严格约束 `com.qualcomm.qti:qnn-runtime:2.37.1`）+ `org.opencv:opencv:4.12.0`，仅构建 `arm64-v8a`。在再分发许可未确认前仅限 Lab 实验使用。
+  - `qnnExperimental`：`com.microsoft.onnxruntime:onnxruntime-android-qnn:1.23.2`（严格约束 `com.qualcomm.qti:qnn-runtime:2.37.1`）+ `org.opencv:opencv:4.12.0`，仅构建 `arm64-v8a`。现行主仓仍固定使用 `standard`；QNN 个人接入另行实施。许可允许范围内可进行开发、基准及个人构建；实际使用许可疑问独立记录，未经授权不向他人提供 APK 或运行时，受限产物仅走合法本地或确认仅本人可访问的渠道。
 - 生产 Release APK 与固定签名真机 Debug APK 由宿主 App 按构建类型/构建参数收缩为仅 `arm64-v8a`，不在 `:engine-android` 写死全局单 ABI 过滤。
 - QNN 当前通过 `nativeLibraryDir` 查找物理后端库，仅 `qnnExperimental` 变体启用 `jniLibs.useLegacyPackaging = true`；`standard` 变体保持未压缩页对齐打包并通过 `zipalign -c -P 16 -v 4` 校验。
 
@@ -47,11 +51,11 @@
 - **OpenCV `4.11.0` → `4.12.0` 升级说明**：`org.opencv:opencv:4.11.0` 携带的 `libc++_shared.so` 其 4 个 `PT_LOAD` 段对齐均为 `4096`（OpenCV 4.11 Android 包基于 NDK 26 构建，上游已于 [opencv#27310](https://github.com/opencv/opencv/issues/27310) / [PR #26057](https://github.com/opencv/opencv/pull/26057) 在 `4.12.0` 修复）。升级 Android 侧依赖至 `org.opencv:opencv:4.12.0` 后，`standard` 与 `qnnExperimental` 的全部宿主 ELF 均达到 `16384` 对齐，且由 `scripts/audit_runtime.py` 确认每个 ABI 仅存在唯一 `libc++_shared.so` 来源（不使用 `pickFirst`）。合成测试对照基线仍保持原 `opencv-python-headless==4.11.0.86` 零改动，以检验预处理与分块结果逐像素无漂移；ARM64 真机画质与性能仍须独立实测验收。
 - `engine-android/consumer-rules.pro` 保留 JNI 绑定与 ORT/OpenCV 必要符号；由 Lab `:app` Release（开启 R8 混淆压缩）构建、模拟器 R8 仪器测试以及主仓真实集成构建直接验证。
 
-## 发布验收档案模板（`docs/releases/engine-vX.Y.Z.md`）
-打 `engine-vX.Y.Z` tag 前，须由维护者在 `docs/releases/engine-vX.Y.Z.md` 如实记录：来源 commit、`engineVersion`、`pipelineVersion` / `pipelineVariant`、支持的各独立 `schemaVersion` 与 `profileId/profileVersion`、解析依赖及 ABI/哈希清单、真机设备/系统/模型 SHA256/配置、画质与耗时/PSS/连续 10 轮/取消实测结果、16 KiB 与 R8 CI 链接、许可证审查结论。仅在真实审核与实机测试通过后方可填写：
+## 内部引擎验收档案模板（`docs/releases/engine-vX.Y.Z.md`）
+打 `engine-vX.Y.Z` tag 前，须由维护者在 `docs/releases/engine-vX.Y.Z.md` 如实记录：来源 commit、`engineVersion`、`pipelineVersion` / `pipelineVariant`、支持的各独立 `schemaVersion` 与 `profileId/profileVersion`、解析依赖及 ABI/哈希清单、真机设备/系统/模型 SHA256/配置、画质与耗时/PSS/连续 10 轮/取消实测结果、16 KiB 与 R8 CI 链接、与该构建实际依赖和使用范围相关的许可证审查结论（无需不存在的公众发行审批）。仅在真实审核与实机测试通过后方可填写：
 ```text
 Owner approval: confirmed
-Redistribution review: confirmed
+Personal-use license review: confirmed
 ARM64 real-device acceptance: passed
 ```
 
@@ -59,4 +63,4 @@ ARM64 real-device acceptance: passed
 - 合成 ONNX 推理、OpenCV 4.11 参考对照、1×/1.5×/2×/2.5× 输出网格还原、自动回退/严格模式、取消与空闲释放、R8 混淆执行及宿主 ELF/ZIP 16 KiB 门禁由 CI 自动验证（以对应 PR Actions 结果为准）。
 - ARM64 真机画质、内存、耗时与连续运行（含 OpenCV 4.12.0 与 `OutputGrid.restoreToInput` 回归）：待真机实测验收。
 - 缩回输入网格插值候选（Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）：列为后续独立画质实验项，不在本次契约重构中变更算子。
-- QNN Runtime 与 STRnet2 权重再分发许可：未确认（见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)），禁止公开再分发。
+- QNN Runtime 与 STRnet2 权重实际使用许可分别审核（见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)），仍有未确认事项；不公开分发受限制品，不以公众发行授权阻塞许可允许的开发。
