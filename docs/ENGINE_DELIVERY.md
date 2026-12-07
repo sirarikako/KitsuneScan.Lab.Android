@@ -29,24 +29,19 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 - **`@ExperimentalRestorationApi` 编译期隔离**：
   - `BlendMode` 对照、`sampleEvery`、推理尺度诊断图像回调（`RestorationDiagnostics`：`inferenceOriginal` / `modelInput` / `inferenceRaw` / `score`）以及未冻结多倍率实验构造 `ProcessingProfile.experimental(...)` 均标记 `@ExperimentalRestorationApi`（`RequiresOptIn.Level.ERROR`）。主仓不启用该注解，从编译期阻断实验旋钮误入正式链路。
 
-## 跨仓源码交付（两类流程与 `git submodule` 固定引用）
-- 不发布 GitHub Packages Maven 制品，不配置跨仓 Packages Token / PAT，也不维护独立的外部消费者工程。
-- 主仓库 `KitsuneScan` 通过 `external/engine`（`git submodule`）仅挂载 `external/engine/engine-android` 为 `:engine` 从源码编译，禁止浮动分支引用（`.gitmodules` 不配置跟踪分支）：
-  ```kotlin
-  include(":engine")
-  project(":engine").projectDir = file("external/engine/engine-android")
-  ```
-- 按引擎改动性质区分两类跨仓开发与验收流程：
-  - **算法实验型**（模型、后端、算子/算法、性能及画质优化）：原则上保留 Lab 专项真机实验与验收，合入 Lab `main`、提交 `docs/releases/engine-vX.Y.Z.md` 并冻结不可变 `engine-vX.Y.Z` tag 后，主 App 再正式升级子模块。
-  - **功能协作型**（公开 API 扩展、辅助输出及需要主 App 配合验收的功能）：允许 Lab 功能 PR 完整通过 Lab CI（`Android Lab P0` 的 `android (standard, Standard)`、`android (qnnExperimental, QnnExperimental)` 与 `android-native-smoke` 全部通过）后，主 App 开发分支与 PR 固定引用该通过 Lab CI 的候选 commit SHA，执行主仓完整集成 CI 并交付固定签名 `standard` 与私有 `qnn` APK 供本人集中真机验收。未经 Lab CI 验证的候选提交不得被主仓开发分支引用。
-- **主 App 真机验收证据与按影响范围验收**：允许直接使用主 App 真机测试结果作为引擎验收证据，不强制在 Lab App 重复同一轮真机测试；按实际改动影响范围决定真机验收项目，不强制每次改动重复完整 10 轮性能测试。
-- **开发验证通过与允许合并的边界**：主 App 开发分支与 PR 引用通过 Lab CI 的候选 commit 可通过开发集成 CI 并交付固定签名 APK；但主 App 合入 `main` 前仍受正式引擎合并门禁约束——必须先将实际验收证据记入 `docs/releases/engine-vX.Y.Z.md`、合并 Lab 功能 PR、在 Lab 冻结不可变 `engine-vX.Y.Z` tag（禁止覆盖或移动已发布 tag），且确保冻结版本的实际引擎代码与已测试代码一致，再将主仓 PR 切换至该正式 tag 通过合并门禁。
+## 跨仓开发与验收
+
+- **算法实验型**覆盖模型、后端、算法、性能和画质优化。原则上先在 Lab 做专项真机实验，取得验收证据并冻结引擎后接入主 App。真实验收也可使用主 App 取得的同版本、同后端证据。
+- **功能协作型**覆盖接口扩展、辅助输出以及需要主 App 联合验证的功能。保留 Lab 功能 PR，核对最新 Lab main。在 GitHub Actions 的 Android Lab P0 中对候选分支执行 `workflow_dispatch`，核对其 `head_sha` 为候选完整 SHA，两个运行变体和 `android-native-smoke` 均须通过。PR CI 另行验证与主分支的合并结果。候选验证可选择 `verification_only`，保留完整构建、签名校验、16 KiB、R8、单测和模拟器门禁，跳过 Lab 私有 APK 上传。
+- 主 App 通过 `external/engine` 子模块 gitlink 固定完整 SHA，在 `settings.gradle.kts` 仅挂载 `external/engine/engine-android` 为 `:engine`。开发分支与 PR 可引用有上述通过证据的候选 SHA，执行完整集成 CI，并按现有签名授权生成 Standard 或私有 QNN APK。候选流程固定 Lab 源仓与工作流。有需修改的 Lab 验证工作流时，先单独合入 Lab main，再用其验证候选。现行交付为源码子模块。
+- 主 App 的开发验证和正式合并分别检查。合并到主 App main 前，GitHub 必须通过 `Formal engine for main`，验证合并候选的 gitlink 精确对应 Lab main 上不可变的注释 `engine-vX.Y.Z` tag 及验收档案。主 App main 构建再次校验。Lab 维护者须保护 `engine-v*` tag 的更新与删除。
+- 功能协作型先由所有者使用固定签名主 App 真机验收。通过后记录实际证据、经授权合并 Lab 功能 PR、为包含验收档案的 Lab main 提交打注释 tag。核对冻结提交与实测候选的 `engine-android` 内容及共享构建输入（`gradle/`、`build.gradle.kts`、`gradle.properties`、`settings.gradle.kts`）一致。主 App PR 改钉该 tag 对应的提交，重新跑 CI 和 Review 后由所有者确认合并。
 
 ## 工具链、Flavor 与 ABI 约定
 - 工具链对齐主仓：Gradle `9.9.2`、AGP `9.5.3`（内置 Kotlin 支持，子模块不声明 `org.jetbrains.kotlin.android` 插件且不硬编码插件版本）、Kotlin `2.4.21`、`compileSdk 37.1`、JVM target `17`、CI JDK `21`、NDK `27.2.12479018`、CMake `3.22.1`。`:engine-android` 保持 `minSdk = 33`，兼顾实验设备并满足主仓 `minSdk 36` 合并要求。
 - `:engine-android` 通过 `runtime` Product Flavor 隔离运行依赖与 ABI：
   - `standard`（默认）：`com.microsoft.onnxruntime:onnxruntime-android:1.22.0` + `org.opencv:opencv:4.12.0`，支持 `arm64-v8a` 与 `x86_64`（保障 API 36 `x86_64` 模拟器运行真实合成模型 smoke）。主仓 `standard` 变体固定消费该变体作为 CPU/模拟器回归基线。
-  - `qnnExperimental`：`com.microsoft.onnxruntime:onnxruntime-android-qnn:1.23.2`（严格约束 `com.qualcomm.qti:qnn-runtime:2.37.1`）+ `org.opencv:opencv:4.12.0`，仅构建 `arm64-v8a`。主仓 `qnn` 个人变体通过 `matchingFallbacks += "qnnExperimental"` 消费该变体，固定签名 APK 仅推送至所有者私有仓库 `sirarikako/KitsuneScan.PrivateReleases`（`app-qnn-main` / `app-qnn-dev`）。许可允许范围内可进行开发、基准及个人构建；实际使用许可疑问独立记录，未经授权不向他人提供 APK 或运行时。Lab CI 对 `qnnExperimental` 不再上传公开 Actions Artifact（仅保留不含二进制的文本依赖/哈希审计清单），改为在同仓 `main` `push`、同仓 `pull_request`（排除 Fork PR）或 `workflow_dispatch` 时强制要求有效私有仓配置与固定签名，按目标渠道串行化并由 `scripts/private_release.py` 校验目标仓库确为私有且新 `versionCode` 严格大于既有 Release 后推送固定签名 Release/Debug APK 至所有者私有仓库 Release（`main` 更新 `lab-qnn-main`，同仓 PR/分支更新 `lab-qnn-dev` 预发布；Release 与校验文件同时记录来源 PR/分支 SHA、实际构建 checkout SHA 及递增版本号）。
+  - `qnnExperimental`：`com.microsoft.onnxruntime:onnxruntime-android-qnn:1.23.2`（严格约束 `com.qualcomm.qti:qnn-runtime:2.37.1`）+ `org.opencv:opencv:4.12.0`，仅构建 `arm64-v8a`。主仓 `qnn` 个人变体通过 `matchingFallbacks += "qnnExperimental"` 消费该变体，固定签名 APK 仅推送至所有者私有仓库 `sirarikako/KitsuneScan.PrivateReleases`（`app-qnn-main` / `app-qnn-dev`）。许可允许范围内可进行开发、基准及个人构建；实际使用许可疑问独立记录，未经授权不向他人提供 APK 或运行时。Lab CI 对 `qnnExperimental` 不再上传公开 Actions Artifact（仅保留不含二进制的文本依赖/哈希审计清单），改为在同仓 `main` `push`、同仓 `pull_request`（排除 Fork PR）或未选择 `verification_only` 的 `workflow_dispatch` 时强制要求有效私有仓配置与固定签名，按目标渠道串行化并由 `scripts/private_release.py` 校验目标仓库确为私有且新 `versionCode` 严格大于既有 Release 后推送固定签名 Release/Debug APK 至所有者私有仓库 Release（`main` 更新 `lab-qnn-main`，同仓 PR/分支更新 `lab-qnn-dev` 预发布；Release 与校验文件同时记录来源 PR/分支 SHA、实际构建 checkout SHA 及递增版本号）。
 - 生产 Release APK 与固定签名真机 Debug APK 由宿主 App 按构建类型/构建参数收缩为仅 `arm64-v8a`，不在 `:engine-android` 写死全局单 ABI 过滤。
 - QNN 当前通过 `nativeLibraryDir` 查找物理后端库，仅 `qnnExperimental` 变体启用 `jniLibs.useLegacyPackaging = true`；`standard` 变体保持未压缩页对齐打包并通过 `zipalign -c -P 16 -v 4` 校验。
 
@@ -56,11 +51,16 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 - `engine-android/consumer-rules.pro` 保留 JNI 绑定与 ORT/OpenCV 必要符号；由 Lab `:app` Release（开启 R8 混淆压缩）构建、模拟器 R8 仪器测试以及主仓真实集成构建直接验证。
 
 ## 内部引擎验收档案模板（`docs/releases/engine-vX.Y.Z.md`）
-打 `engine-vX.Y.Z` tag 前，须由维护者在 `docs/releases/engine-vX.Y.Z.md` 如实记录：来源 commit（若经功能协作型验收，同时记录已测候选 commit 并确认冻结版本的引擎代码与已测代码一致）、`engineVersion`、`pipelineVersion` / `pipelineVariant`、支持的各独立 `schemaVersion` 与 `profileId/profileVersion`、解析依赖及 ABI/哈希清单、真机设备/系统/模型 SHA256/配置、按实际影响范围执行的真机验收结果（可直接使用主 App 真机实测记录，不强制对非算法改动重复 10 轮性能测试）、Lab 与主 App CI（含 16 KiB 与 R8）链接、以及与该构建实际依赖和使用范围相关的许可证审查结论（无需不存在的公众发行审批）。仅在真实审核与实机测试通过后方可填写：
+打 `engine-vX.Y.Z` tag 前，在 `docs/releases/engine-vX.Y.Z.md` 如实记录来源 commit、引擎／流水线／Schema／配置版本、ABI 和依赖哈希、许可审查，以及实际验收 App 版本、设备、系统、模型哈希、配置、实际后端、检查结果及 CI 链接。可用主 App 或 Lab App 真机证据。根据实际影响选画质、延迟、PSS、连续运行、取消或历史兼容等项目，并记录未覆盖项及原因。十轮量化作为需要比较性能或稳定性时的专项，不是每次接口变更的固定门禁。合成与模拟器检查分别记录。
+
+维护者确认实际验收通过后按以下字段登记。测试引擎提交写完整 SHA，验收证据引用真实报告或记录。
+
 ```text
 Owner approval: confirmed
 Personal-use license review: confirmed
 ARM64 real-device acceptance: passed
+Tested engine commit: <40-character SHA>
+Acceptance evidence: <record or report reference>
 ```
 
 ## 当前验收状态
