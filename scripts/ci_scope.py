@@ -1,0 +1,173 @@
+"""Classify Lab CI change scope and evaluate the unified Required verification gate."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+from typing import Sequence
+
+
+def is_doc_path(path: str) -> bool:
+    normalized = path.replace("\\", "/").strip()
+    if not normalized or normalized.startswith("/") or ".." in Path(normalized).parts:
+        return False
+    return normalized.endswith(".md")
+
+
+def git_changed_files_for_pr(repo_dir: Path) -> list[str]:
+    for rev in ("HEAD^1", "HEAD^2"):
+        probe = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--verify", rev],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if probe.returncode != 0:
+            raise RuntimeError(f"Missing PR merge parent {rev}")
+    raw = subprocess.check_output(
+        ["git", "-C", str(repo_dir), "diff", "--name-only", "-z", "HEAD^1", "HEAD"]
+    )
+    return [item.decode("utf-8", errors="surrogateescape") for item in raw.split(b"\x00") if item]
+
+
+def classify_scope(event: str, files: Sequence[str] | None, *, error: str = "") -> dict[str, object]:
+    if event != "pull_request":
+        return {
+            "docs_only": False,
+            "run_android": True,
+            "reason": f"non_pr_event:{event}",
+            "changed_count": len(files) if files else 0,
+        }
+    if error:
+        return {
+            "docs_only": False,
+            "run_android": True,
+            "reason": f"fail_closed:{error}",
+            "changed_count": 0,
+        }
+    if not files:
+        return {
+            "docs_only": False,
+            "run_android": True,
+            "reason": "fail_closed:empty_pr_diff",
+            "changed_count": 0,
+        }
+    if all(is_doc_path(path) for path in files):
+        return {
+            "docs_only": True,
+            "run_android": False,
+            "reason": "docs_only_pr",
+            "changed_count": len(files),
+        }
+    return {
+        "docs_only": False,
+        "run_android": True,
+        "reason": "non_doc_changes",
+        "changed_count": len(files),
+    }
+
+
+def evaluate_gate(
+    *,
+    event: str,
+    detect_result: str,
+    docs_only: str,
+    run_android: str,
+    android_result: str,
+    smoke_result: str,
+    compat_result: str,
+) -> tuple[bool, str]:
+    if detect_result != "success":
+        return False, f"Scope detection did not succeed (result={detect_result!r})."
+
+    if event == "pull_request" and docs_only == "true" and run_android == "false":
+        for name, result in (
+            ("android", android_result),
+            ("android-native-smoke", smoke_result),
+            ("pr-merge-compat", compat_result),
+        ):
+            if result not in ("skipped", "success"):
+                return False, f"Docs-only PR expected {name} to be skipped or success, got {result!r}."
+        return True, "Docs-only PR verified; Android CI skipped."
+
+    failures: list[str] = []
+    if android_result != "success":
+        failures.append(f"android={android_result or 'missing'}")
+    if smoke_result != "success":
+        failures.append(f"android-native-smoke={smoke_result or 'missing'}")
+    if event == "pull_request" and compat_result != "success":
+        failures.append(f"pr-merge-compat={compat_result or 'missing'}")
+    if failures:
+        return False, f"Required Lab Android checks did not all succeed: {', '.join(failures)}."
+    return True, "All required Lab Android verification checks succeeded."
+
+
+def write_github_output(path: Path, values: dict[str, object]) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        for key, value in values.items():
+            if isinstance(value, bool):
+                rendered = "true" if value else "false"
+            else:
+                rendered = str(value)
+            handle.write(f"{key}={rendered}\n")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_detect = sub.add_parser("detect", help="Detect PR change scope (fail-closed to full CI)")
+    p_detect.add_argument("--event", required=True)
+    p_detect.add_argument("--repo", type=Path, default=Path.cwd())
+    p_detect.add_argument("--github-output", type=Path, default=None)
+
+    p_gate = sub.add_parser("gate", help="Evaluate unified Required verification gate")
+    p_gate.add_argument("--event", required=True)
+    p_gate.add_argument("--detect-result", required=True)
+    p_gate.add_argument("--docs-only", default="")
+    p_gate.add_argument("--run-android", default="")
+    p_gate.add_argument("--android-result", required=True)
+    p_gate.add_argument("--smoke-result", required=True)
+    p_gate.add_argument("--compat-result", required=True)
+
+    args = parser.parse_args(argv)
+    if args.command == "detect":
+        files: list[str] | None = None
+        err = ""
+        if args.event == "pull_request":
+            try:
+                files = git_changed_files_for_pr(args.repo)
+            except (RuntimeError, subprocess.CalledProcessError) as exc:
+                err = str(exc)
+        result = classify_scope(args.event, files, error=err)
+        if args.github_output:
+            write_github_output(
+                args.github_output,
+                {
+                    "docs_only": result["docs_only"],
+                    "run_android": result["run_android"],
+                    "reason": result["reason"],
+                },
+            )
+        print(
+            f"Lab CI scope: docs_only={result['docs_only']} run_android={result['run_android']} "
+            f"reason={result['reason']} changed_files={result['changed_count']}"
+        )
+        return 0
+
+    ok, message = evaluate_gate(
+        event=args.event,
+        detect_result=args.detect_result,
+        docs_only=args.docs_only,
+        run_android=args.run_android,
+        android_result=args.android_result,
+        smoke_result=args.smoke_result,
+        compat_result=args.compat_result,
+    )
+    print(message)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

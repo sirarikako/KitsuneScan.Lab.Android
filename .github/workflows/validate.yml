@@ -3,6 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore: ['**/*.md']
   workflow_dispatch:
     inputs:
       verification_only:
@@ -15,7 +16,31 @@ concurrency:
   group: p0-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
+  detect-changes:
+    name: Detect changed scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      run_android: ${{ steps.scope.outputs.run_android }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Run CI and freeze script unit tests
+        run: PYTHONPATH=scripts python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Classify PR change scope
+        id: scope
+        shell: bash
+        run: |
+          python3 scripts/ci_scope.py detect \
+            --event "${{ github.event_name }}" \
+            --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
   android:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_android == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -198,6 +223,8 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/kitsunelab.p12"
   android-native-smoke:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_android == 'true'
     runs-on: ubuntu-24.04
     env:
       LAB_MAVEN_MIRROR: 'true'
@@ -266,7 +293,8 @@ jobs:
             app/build/outputs/androidTest-results/connected/
           if-no-files-found: warn
   pr-merge-compat:
-    if: github.event_name == 'pull_request'
+    needs: detect-changes
+    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.run_android == 'true'
     runs-on: ubuntu-24.04
     env:
       LAB_MAVEN_MIRROR: 'true'
@@ -320,3 +348,25 @@ jobs:
             :engine-android:lintQnnExperimentalDebug \
             :lab-tools:testStandardDebugUnitTest \
             :app:testStandardDebugUnitTest
+  required-verification:
+    name: Required verification
+    needs: [detect-changes, android, android-native-smoke, pr-merge-compat]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Evaluate unified Required verification gate
+        shell: bash
+        run: |
+          python3 scripts/ci_scope.py gate \
+            --event "${{ github.event_name }}" \
+            --detect-result "${{ needs.detect-changes.result }}" \
+            --docs-only "${{ needs.detect-changes.outputs.docs_only }}" \
+            --run-android "${{ needs.detect-changes.outputs.run_android }}" \
+            --android-result "${{ needs.android.result }}" \
+            --smoke-result "${{ needs.android-native-smoke.result }}" \
+            --compat-result "${{ needs.pr-merge-compat.result }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
