@@ -26,7 +26,7 @@ jobs:
             cap: QnnExperimental
       max-parallel: 1
     concurrency:
-      group: ${{ matrix.runtime == 'qnnExperimental' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.ref == 'refs/heads/main' && 'private-release-lab-qnn-main' || 'private-release-lab-qnn-dev') || format('lab-{0}-{1}-{2}', matrix.runtime, github.ref, github.run_id) }}
+      group: ${{ matrix.runtime == 'qnnExperimental' && (github.event_name != 'workflow_dispatch' || !inputs.verification_only) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.ref == 'refs/heads/main' && 'private-release-lab-qnn-main' || 'private-release-lab-qnn-dev') || format('lab-{0}-{1}-{2}', matrix.runtime, github.ref, github.run_id) }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     env:
