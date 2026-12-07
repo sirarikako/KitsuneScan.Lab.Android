@@ -34,10 +34,10 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 ## 跨仓开发与验收
 
 - **算法实验型**覆盖模型、后端、算法、性能和画质优化。原则上先在 Lab 做专项真机实验，取得验收证据并冻结引擎后接入主 App。真实验收也可使用主 App 取得的同版本、同后端证据。
-- **功能协作型**覆盖接口扩展、辅助输出以及需要主 App 联合验证的功能。同仓 Lab 功能 PR 触发 `Android Lab P0` 时，三个完整作业（`android (standard, Standard)`、`android (qnnExperimental, QnnExperimental)`、`android-native-smoke`）直接检出精确 PR head SHA 并执行 `Verify exact candidate checkout` 证明实际 checkout 与候选 SHA 一致，同时由 `pr-merge-compat` 校验与 `main` 的合并兼容性（树一致时秒级复用，仅在 `main` 分叉时补跑合并提交编译、单测与 Lint），避免同一提交重复两轮完整 CI，正常开发无需所有者手动触发 Actions。`workflow_dispatch`（支持 `verification_only` 跳过私有 APK 上传）保留为备用方式。已通过验证的固定候选 SHA 只要仍属于该同仓 PR 提交历史，不因 PR 后续追加提交而无故失效；Fork PR 不参与候选证明与私有交付。
+- **功能协作型**覆盖接口扩展、辅助输出以及需要主 App 联合验证的功能。同仓 Lab 功能 PR 触发 `Android Lab P0` 时，由 `Detect changed scope` 基于完整 PR 差异（`HEAD^1..HEAD`）分类：纯 `.md` 文档 PR 跳过 Android 构建，其余（含无法判断时 fail-closed）按精确 PR head SHA 执行三个完整作业（`android (standard, Standard)`、`android (qnnExperimental, QnnExperimental)`、`android-native-smoke`）及 `pr-merge-compat`（树一致时秒级复用，仅在 `main` 分叉时补跑合并提交编译、单测与 Lint），最终由 `Required verification` 统一汇总门禁。三个候选作业名、`pr-merge-compat` 与 `Verify exact candidate checkout` 步骤名作为跨仓契约保持稳定。`workflow_dispatch`（支持 `verification_only` 跳过私有 APK 上传）保留为备用方式。已通过验证的固定候选 SHA 只要仍属于该同仓 PR 提交历史，不因 PR 后续追加提交而无故失效；Fork PR 不参与候选证明与私有交付。
 - 主 App 通过 `external/engine` 子模块 gitlink 固定完整 SHA，在 `settings.gradle.kts` 仅挂载 `external/engine/engine-android` 为 `:engine`。开发分支与 PR 可引用有上述通过证据的候选 SHA，执行完整集成 CI，并按现有签名授权生成 Standard 或私有 QNN APK。候选流程固定 Lab 源仓与工作流。有需修改的 Lab 验证工作流时，先单独合入 Lab main，再用其验证候选。现行交付为源码子模块。
-- 主 App 的开发验证和正式合并分别检查。合并到主 App main 前，GitHub 必须通过 `Formal engine for main`，验证合并候选的 gitlink 精确对应 Lab main 上不可变的注释 `engine-vX.Y.Z` tag 及验收档案。主 App main 构建再次校验。Lab `main` 应要求通过全部 4 项 `Android Lab P0` 检查并保持分支最新，同时保护 `engine-v*` tag 的更新与删除（实际仓库规则配置状态以仓库设置为准）。
-- 功能协作型先由所有者使用固定签名主 App 真机验收。通过后记录实际证据，经授权以 **Merge commit** 合并 Lab 功能 PR（保留实际验收的候选 SHA 在 Lab `main` 历史中，不采用 Squash/Rebase 改写该 SHA），为包含验收档案的 Lab `main` 提交打注释 tag。核对冻结提交与实测候选的 `engine-android` 内容及共享构建输入（`gradle/`、`build.gradle.kts`、`gradle.properties`、`settings.gradle.kts`）一致，包含 Native、R8 消费规则和依赖。冻结允许追加验收档案、同步文档及仅更新引擎 Gradle 的默认 `engineVersion` 字符串。影响运行行为的改动应在新候选 SHA 上重新执行对应验收。主 App PR 改钉该 tag 对应的提交，重新跑 CI 和 Review 后由所有者确认合并。
+- 主 App 的开发验证和正式合并分别检查。合并到主 App `main` 前，GitHub 必须同时通过主仓 `Required verification` 与独立的 `Formal engine for main`（验证合并候选的 gitlink 精确对应 Lab `main` 上不可变的注释 `engine-vX.Y.Z` tag、验收档案及已测 SHA 祖先链）。Lab `main` Ruleset 要求通过 `Required verification`、保持分支最新、仅允许 **Merge commit**，并保护 `engine-v*` tag 的更新与删除。
+- 功能协作型先由所有者使用固定签名主 App 真机验收。用户确认通过后即授权后续完结流程：**直接在原 Lab 功能 PR 中追加精简验收档案 `docs/releases/<tag>.md` 与默认 `engineVersion` 字符串更新**（不再单开独立冻结 PR），通过 `Required verification` 后以 **Merge commit** 合并到 Lab `main`（确保实测候选 SHA 留在 `main` 祖先历史中，即使自动删除 PR 分支也不丢失）。打 tag 前必须运行 `python3 scripts/verify_engine_freeze.py --tag <tag> --target <merge_sha>` 校验目标提交位于 `main`、tag 尚不存在、默认 `engineVersion` 与 tag 一致、实测 SHA 为目标提交祖先且 `engine-android` 及共享构建输入（`gradle/`、`build.gradle.kts`、`gradle.properties`、`settings.gradle.kts`）与实测候选等价，通过后再创建并推送注释 `engine-v*` tag。影响运行行为的改动应在新候选 SHA 上重新执行对应验收。主 App PR 改钉该 tag 对应的提交，完成最终 CI 与差分 Review 后合入。
 
 ## 工具链、Flavor 与 ABI 约定
 - 工具链对齐主仓：Gradle `9.9.2`、AGP `9.5.3`（内置 Kotlin 支持，子模块不声明 `org.jetbrains.kotlin.android` 插件且不硬编码插件版本）、Kotlin `2.4.21`、`compileSdk 37.1`、JVM target `17`、CI JDK `21`、NDK `27.2.12479018`、CMake `3.22.1`。`:engine-android` 保持 `minSdk = 33`，兼顾实验设备并满足主仓 `minSdk 36` 合并要求。
@@ -53,9 +53,12 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 - `engine-android/consumer-rules.pro` 保留 JNI 绑定与 ORT/OpenCV 必要符号；由 Lab `:app` Release（开启 R8 混淆压缩）构建、模拟器 R8 仪器测试以及主仓真实集成构建直接验证。
 
 ## 内部引擎验收档案模板（`docs/releases/engine-vX.Y.Z.md`）
-打 `engine-vX.Y.Z` tag 前，在 `docs/releases/engine-vX.Y.Z.md` 如实记录来源 commit、引擎／流水线／Schema／配置版本、ABI 和依赖哈希、许可审查，以及实际验收 App 版本（若冻结时更新了引擎版本标识，分别记录已测与正式版本）、设备、系统、模型哈希、配置、实际后端、检查结果及 CI 链接。可用主 App 或 Lab App 真机证据。根据实际影响选画质、延迟、PSS、连续运行、取消或历史兼容等项目，并记录未覆盖项及原因。十轮量化作为需要比较性能或稳定性时的专项，不是每次接口变更的固定门禁。合成与模拟器检查分别记录。
-
-维护者确认实际验收通过后按以下字段登记。测试引擎提交写完整 SHA，验收证据引用真实报告或记录。
+打 `engine-vX.Y.Z` tag 前，在 `docs/releases/engine-vX.Y.Z.md` 以精简结构化形式如实记录必要信息，避免与 PR 描述和 CI 日志重复复制大段文本：
+- **核心元信息**：目标 tag、已测/冻结 `engineVersion`、来源 PR 与已测候选 SHA、相关 CI 运行链接。
+- **工具链与依赖**：未变更时直接引用上一冻结版本档案（仅在依赖/工具链变化时列出差异及 AAR SHA-256）。
+- **实机验收与未覆盖项**：实际验收 App 版本（`versionName`/`versionCode`）、设备/系统、模型与配置、实际后端、验收结果及未覆盖项原因（十轮量化按需专项执行）。
+- **许可审查**：指向 [QNN_LICENSE_REVIEW.md](../QNN_LICENSE_REVIEW.md) 及个人私有分发约束。
+- **机器校验结论字段**（须原样保留，供 `verify_engine_freeze.py` 与主仓 `verify_engine.py` 校验）：
 
 ```text
 Owner approval: confirmed
