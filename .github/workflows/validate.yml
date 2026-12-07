@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      verification_only:
+        description: Run full Lab checks without private APK delivery
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -29,6 +34,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Record the checked-out commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Lab checkout: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -153,7 +162,7 @@ jobs:
           matrix.runtime == 'qnnExperimental' &&
           github.repository == 'sirarikako/KitsuneScan.Lab.Android' &&
           (github.event_name == 'push' ||
-           github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'workflow_dispatch' && !inputs.verification_only) ||
            (github.event_name == 'pull_request' &&
             github.event.pull_request.head.repo.full_name == github.repository))
         env:
@@ -189,6 +198,10 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Record the checked-out commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Lab checkout: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
