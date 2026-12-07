@@ -22,6 +22,8 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
   - `:engine-android` 内部不提供 `maxEdge` 预缩小逻辑；若目标推理像素数超过 `OutputGrid.MAX_INFERENCE_PIXELS`（`12,000,000`），直接抛异常失败。
   - 当 `profile.scale > 1.0` 时，内部放大推理完成后无条件调用 `OutputGrid.restoreToInput(...)` 还原至 `source.width × source.height`，因此 `RestorationOutput.bitmap` 宽高恒等于输入图像宽高。
   - `EffectiveConfig.mapping` 记录实际整数宽高比（`inferenceScaleX` / `inferenceScaleY`）、半像素中心约定（`half_pixel`）与 `AlignmentSemantics.INPUT_GRID_RESTORED_CONTENT_UNVERIFIED`（尺寸还原不代表模型内容零形变）。`ContentProtection` 仅保留 L2 P2 原卷保护边界（默认 `NONE`），不与 `OutputGrid` 混用。
+  - `RestorationOutput.binaryReference` 来自生成模型输入的同一次二值化。`whiteBackground` 由该次阈值算子记录为 8-bit 纸面值。参照以 `KBR1` 格式交接，12 字节头记录格式和 L1 尺寸，随后是按行、低位先行的 1-bit 像素。置位表示黑色。
+  - 等尺寸保留原二值值。放大推理时，每个 L1 像素采用覆盖范围内的推理像素中心，只要含黑即保留黑色。合成回归覆盖奇数尺寸、单像素竖线、分数线和孤立小数点。实机纸面、放大回映射品质及连续运行内存作为冻结前的验收项目。
 - **后端选择与执行元数据**：
   - `BackendSelection.AUTO` 优先尝试已具备 HTP 条件的 `Backend.NPU`，首块通过 ORT profiling 验证实际 EP；仅在尚未发出分块进度前，允许对明确的 `OrtException` / `BackendVerificationException` 执行整页 `Backend.CPU` 回退并记录 `wholeRunFallbackReason`。手动显式指定 `Backend.NPU` 或 `strict = true` 严禁静默回退。
   - `ExecutionMetadata` 独立记录 `requestedBackend`、`actualBackend`、`actualProviders`（算子调用次数与耗时）、`wholeRunFallbackReason`、`fallbackOccurred`、`mixedExecution` 及 `verificationScope`（`current_session_first_tile` / `cached_session_first_tile`）。

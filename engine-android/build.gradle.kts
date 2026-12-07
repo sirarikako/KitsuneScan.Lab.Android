@@ -1,7 +1,7 @@
 plugins {
     id("com.android.library")
 }
-val engineVersion = providers.gradleProperty("engineVersion").orElse("1.0.0-rc1").get()
+val engineVersion = providers.gradleProperty("engineVersion").orElse("1.0.0-pr26").get()
 require(engineVersion.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?")))
 
 android {
