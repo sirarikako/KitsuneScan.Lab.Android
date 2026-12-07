@@ -116,5 +116,4 @@ S25 0.2.3 HTP/C++ 3000×4000、88块，总计15008ms，模型加载4595ms、ORT.
   - 「导出画质实验 ZIP」（`kitsunescan-quality.zip`）继续通过实验诊断接口保存**推理分辨率**下的 `original.png`、`model_input.png`、`ai_raw.png`、`score.png`（倍率大于 `1×` 时附带输入尺寸 `base_original.png`），并在 `metadata.json` 同时记录推理尺寸、输入/输出尺寸、引擎及配置版本与实际 EP 统计。
   - 缩回输入网格时的插值候选（当前 Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）保留为后续独立画质实验，不在本次契约重构中变更算子。
 
-
 私有 QNN APK 按开放 PR 独立交付，PR 关闭/合并后自动清理，main 固定链接不变。手动触发非 main 分支时，仅在可唯一关联同仓开放 PR 时上传；否则仅验证。详见 [私有 APK 交付生命周期](docs/PRIVATE_RELEASE_LIFECYCLE.md)。
