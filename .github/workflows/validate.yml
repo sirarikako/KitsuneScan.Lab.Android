@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      verification_only:
+        description: Run full Lab checks without private APK delivery
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -21,7 +26,7 @@ jobs:
             cap: QnnExperimental
       max-parallel: 1
     concurrency:
-      group: ${{ matrix.runtime == 'qnnExperimental' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.ref == 'refs/heads/main' && 'private-release-lab-qnn-main' || 'private-release-lab-qnn-dev') || format('lab-{0}-{1}-{2}', matrix.runtime, github.ref, github.run_id) }}
+      group: ${{ matrix.runtime == 'qnnExperimental' && (github.event_name != 'workflow_dispatch' || !inputs.verification_only) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.ref == 'refs/heads/main' && 'private-release-lab-qnn-main' || 'private-release-lab-qnn-dev') || format('lab-{0}-{1}-{2}', matrix.runtime, github.ref, github.run_id) }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     env:
@@ -29,6 +34,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || '' }}
+      - name: Verify exact candidate checkout
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "$EXPECTED_SHA"
+          printf 'Lab exact checkout: %s\n' "$actual_sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -153,7 +168,7 @@ jobs:
           matrix.runtime == 'qnnExperimental' &&
           github.repository == 'sirarikako/KitsuneScan.Lab.Android' &&
           (github.event_name == 'push' ||
-           github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'workflow_dispatch' && !inputs.verification_only) ||
            (github.event_name == 'pull_request' &&
             github.event.pull_request.head.repo.full_name == github.repository))
         env:
@@ -189,6 +204,16 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || '' }}
+      - name: Verify exact candidate checkout
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          EXPECTED_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "$EXPECTED_SHA"
+          printf 'Lab exact checkout: %s\n' "$actual_sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -240,3 +265,58 @@ jobs:
             engine-android/build/outputs/androidTest-results/connected/
             app/build/outputs/androidTest-results/connected/
           if-no-files-found: warn
+  pr-merge-compat:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    env:
+      LAB_MAVEN_MIRROR: 'true'
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check PR merge tree against exact candidate head
+        id: merge_diff
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD_SHA"
+          merge_tree="$(git rev-parse 'HEAD^{tree}')"
+          head_tree="$(git rev-parse 'HEAD^2^{tree}')"
+          if [ "$merge_tree" = "$head_tree" ]; then
+            echo "needs_build=false" >> "$GITHUB_OUTPUT"
+            printf 'PR merge commit %s matches exact candidate head %s tree; full candidate jobs already verified the merge tree.\n' "$GITHUB_SHA" "$PR_HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$SAME_REPO" != "true" ]; then
+            echo "needs_build=false" >> "$GITHUB_OUTPUT"
+            printf 'Fork PR full jobs already verified merge commit %s.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            printf 'Base main diverged from candidate head %s; verifying merge commit %s with Gradle unit tests and lint.\n' "$PR_HEAD_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-java@v4
+        if: steps.merge_diff.outputs.needs_build == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.merge_diff.outputs.needs_build == 'true'
+        with:
+          gradle-version: '9.9.2'
+      - name: Set up Android SDK and pinned native toolchain
+        if: steps.merge_diff.outputs.needs_build == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.1 build-tools;37.0.0 ndk;27.2.12479018 cmake;3.22.1'
+      - name: Verify merge commit compilation, unit tests and lint
+        if: steps.merge_diff.outputs.needs_build == 'true'
+        run: |
+          bash scripts/gradle-network-retry.sh -Parm64Only=true \
+            :engine-android:testStandardDebugUnitTest \
+            :engine-android:lintStandardDebug \
+            :engine-android:testQnnExperimentalDebugUnitTest \
+            :engine-android:lintQnnExperimentalDebug \
+            :lab-tools:testStandardDebugUnitTest \
+            :app:testStandardDebugUnitTest
