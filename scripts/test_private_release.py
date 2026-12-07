@@ -13,7 +13,7 @@ class FakeRunner:
         *,
         is_private=True,
         release_exists=False,
-        existing_name="Lab QNN Experimental (dev · v0.2.8-engine-contract+b34.aaaaaaa · vc350)",
+        existing_name="Lab QNN Experimental (pr-14 · v0.2.8-engine-contract+b34.aaaaaaa · vc350)",
         existing_body="- Version: `0.2.8-engine-contract+b34.aaaaaaa` (versionCode `350`)",
         fail_create=False,
     ):
@@ -40,7 +40,7 @@ class FakeRunner:
         if cmd[:3] == ["gh", "release", "view"]:
             if self.release_exists:
                 payload = {
-                    "tagName": "lab-qnn-dev",
+                    "tagName": "lab-qnn-pr-14",
                     "name": self.existing_name,
                     "body": self.existing_body,
                 }
@@ -57,6 +57,12 @@ class FakeRunner:
 
 
 class PrivateReleaseTest(unittest.TestCase):
+    def test_pr_channel_isolation_and_rejects_branch(self):
+        self.assertEqual(pr.resolve_release_target("lab-qnn", "refs/pull/1/merge")[0], "lab-qnn-pr-1")
+        self.assertEqual(pr.resolve_release_target("lab-qnn", "refs/pull/2/merge")[0], "lab-qnn-pr-2")
+        with self.assertRaises(ValueError):
+            pr.resolve_release_target("lab-qnn", "refs/heads/feature")
+
     def _make_apks(self, root: Path):
         rel = root / "app-qnnExperimental-release.apk"
         dbg = root / "app-qnnExperimental-debug.apk"
@@ -224,7 +230,7 @@ class PrivateReleaseTest(unittest.TestCase):
             self.assertIn(f"source_sha={'c' * 40}", runner.captured_checksums)
             self.assertIn(f"build_sha={'c' * 40}", runner.captured_checksums)
 
-    def test_updates_existing_dev_release_uploads_before_edit_and_records_pr_and_build_sha(self):
+    def test_updates_existing_pr_release_uploads_before_edit_and_records_pr_and_build_sha(self):
         with tempfile.TemporaryDirectory() as tmp:
             rel, dbg = self._make_apks(Path(tmp))
             runner = FakeRunner(is_private=True, release_exists=True)
@@ -262,10 +268,10 @@ class PrivateReleaseTest(unittest.TestCase):
             )
             self.assertIn("--clobber", runner.calls[2][0])
             edit_cmd = runner.calls[3][0]
-            self.assertIn("lab-qnn-dev", edit_cmd)
+            self.assertIn("lab-qnn-pr-14", edit_cmd)
             self.assertIn("--prerelease", edit_cmd)
             self.assertIn(
-                "Lab QNN Experimental (dev · v0.2.8-engine-contract+b36.ddddddd · vc370)",
+                "Lab QNN Experimental (pr-14 · v0.2.8-engine-contract+b36.ddddddd · vc370)",
                 edit_cmd,
             )
             self.assertIn(f"`{'d' * 40}`", runner.captured_notes)

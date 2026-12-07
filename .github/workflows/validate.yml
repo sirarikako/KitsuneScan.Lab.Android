@@ -12,6 +12,7 @@ on:
         default: false
 permissions:
   contents: read
+  pull-requests: read
 concurrency:
   group: p0-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -23,6 +24,8 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       run_android: ${{ steps.scope.outputs.run_android }}
+      delivery_ref: ${{ steps.delivery.outputs.ref }}
+      delivery_channel: ${{ steps.delivery.outputs.channel }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +41,13 @@ jobs:
             --event "${{ github.event_name }}" \
             --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Resolve private APK delivery channel
+        id: delivery
+        if: github.repository == 'sirarikako/KitsuneScan.Lab.Android' && (github.event_name != 'workflow_dispatch' || !inputs.verification_only)
+        env:
+          SOURCE_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_lifecycle.py resolve
+
   android:
     needs: detect-changes
     if: needs.detect-changes.outputs.run_android == 'true'
@@ -51,7 +61,7 @@ jobs:
             cap: QnnExperimental
       max-parallel: 1
     concurrency:
-      group: ${{ matrix.runtime == 'qnnExperimental' && (github.event_name != 'workflow_dispatch' || !inputs.verification_only) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.ref == 'refs/heads/main' && 'private-release-lab-qnn-main' || 'private-release-lab-qnn-dev') || format('lab-{0}-{1}-{2}', matrix.runtime, github.ref, github.run_id) }}
+      group: ${{ matrix.runtime == 'qnnExperimental' && needs.detect-changes.outputs.delivery_channel != '' && format('private-release-lab-qnn-{0}', needs.detect-changes.outputs.delivery_channel) || format('lab-{0}-{1}-{2}', matrix.runtime, github.ref, github.run_id) }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     env:
@@ -189,27 +199,29 @@ jobs:
         if: matrix.runtime == 'qnnExperimental'
         run: PYTHONPATH=scripts python scripts/test_private_release.py
       - name: Upload qnnExperimental APKs to private release
-        if: >-
-          matrix.runtime == 'qnnExperimental' &&
-          github.repository == 'sirarikako/KitsuneScan.Lab.Android' &&
-          (github.event_name == 'push' ||
-           (github.event_name == 'workflow_dispatch' && !inputs.verification_only) ||
-           (github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository))
+        if: matrix.runtime == 'qnnExperimental' && needs.detect-changes.outputs.delivery_ref != ''
         env:
+          DELIVERY_REF: ${{ needs.detect-changes.outputs.delivery_ref }}
+          SOURCE_TOKEN: ${{ github.token }}
           PRIVATE_RELEASE_TOKEN: ${{ secrets.PRIVATE_RELEASE_TOKEN }}
           PRIVATE_RELEASE_REPO: ${{ secrets.PRIVATE_RELEASE_REPO || vars.PRIVATE_RELEASE_REPO }}
           SOURCE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           SOURCE_REF: "${{ github.event_name == 'pull_request' && format('PR #{0} (refs/heads/{1})', github.event.pull_request.number, github.event.pull_request.head.ref) || github.ref }}"
         run: |
+          set -euo pipefail
           build_sha="$(git rev-parse HEAD)"
+          delivery_current="$(python3 scripts/release_lifecycle.py current --ref "$DELIVERY_REF" --sha "$SOURCE_SHA")"
+          if [[ "$delivery_current" != true ]]; then
+            echo "PR closed or superseded; skipping stale APK delivery."
+            exit 0
+          fi
           python scripts/private_release.py \
             --release-apk "app/build/outputs/apk/qnnExperimental/release/app-qnnExperimental-release.apk" \
             --debug-apk "app/build/outputs/apk/qnnExperimental/debug/app-qnnExperimental-debug.apk" \
             --tag-prefix "lab-qnn" \
             --asset-prefix "kitsunescan-lab-qnnExperimental" \
             --source-repo "${{ github.repository }}" \
-            --ref "${{ github.ref }}" \
+            --ref "$DELIVERY_REF" \
             --source-ref "$SOURCE_REF" \
             --sha "$SOURCE_SHA" \
             --build-sha "$build_sha" \

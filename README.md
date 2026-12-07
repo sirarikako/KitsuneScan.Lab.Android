@@ -2,7 +2,7 @@
 
 STRnet2 Android 可行性验证及主 App 共用引擎工程，非主扫描 App。仅供开发者本人使用，不出售、不向他人提供或公开发行。主 App 为通用文档图像处理工具，不按文档内容、类型或目的限制功能/AI 后端；实际使用仍须遵守适用许可。详见 [开发规则](AGENTS.md)、[引擎交付](docs/ENGINE_DELIVERY.md)和[QNN 授权调查](docs/QNN_LICENSE_REVIEW.md)。
 
-以下 P0/P1 与版本记录为历史实验基线，当前构建及验收方针见 [引擎交付](docs/ENGINE_DELIVERY.md#跨仓开发与验收)。同仓功能 PR 自动按精确 head SHA 检出并验证候选，同时核对合并兼容性；`workflow_dispatch`（支持 `verification_only`）保留为备用方式。含受限运行时或权重的产物只在许可允许且仅本人可访问的渠道交付，不能以固定签名或加密代替授权，不上传未经授权的公开 Artifact。当前 CI 中 `standard` Debug APK 继续作为公开 Actions Artifact 交付，`qnnExperimental` APK 仅在同仓受信任触发（`main` `push`、同仓 `pull_request` 或 `workflow_dispatch`，排除 Fork PR）且配置 `PRIVATE_RELEASE_TOKEN` 与 `PRIVATE_RELEASE_REPO` 后推送至所有者私有仓库 Release（`lab-qnn-main` / `lab-qnn-dev`，每次 CI 自动递增 `versionCode` 并带构建号与短 SHA，公开 Artifact 仅保留文本审计清单）。
+以下 P0/P1 与版本记录为历史实验基线，当前构建及验收方针见 [引擎交付](docs/ENGINE_DELIVERY.md#跨仓开发与验收)。同仓功能 PR 自动按精确 head SHA 检出并验证候选，同时核对合并兼容性；`workflow_dispatch`（支持 `verification_only`）保留为备用方式。含受限运行时或权重的产物只在许可允许且仅本人可访问的渠道交付，不能以固定签名或加密代替授权，不上传未经授权的公开 Artifact。当前 CI 中 `standard` Debug APK 继续作为公开 Actions Artifact 交付，`qnnExperimental` APK 仅在同仓受信任触发（`main` `push`、同仓 `pull_request` 或 `workflow_dispatch`，排除 Fork PR）且配置 `PRIVATE_RELEASE_TOKEN` 与 `PRIVATE_RELEASE_REPO` 后推送至所有者私有仓库 Release（`lab-qnn-main` / `lab-qnn-pr-<PR号>`，每次 CI 自动递增 `versionCode` 并带构建号与短 SHA，公开 Artifact 仅保留文本审计清单）。
 
 ## P0
 - Windows Actions 从固定 PC Lab 提交 9ac9ba678699fa12810faa092a20c0b9a1369ae8 获取原始代码和模型，验证 Paddle FP32 与 ONNX FP32 的修复图、分数、Mask、整页融合输出。
@@ -115,3 +115,5 @@ S25 0.2.3 HTP/C++ 3000×4000、88块，总计15008ms，模型加载4595ms、ORT.
   - 无论选择 `1×`、`1.5×`、`2×` 或 `2.5×` 推理倍率，`restore()` 返回的正式复原图（以及点击「保存结果 PNG」导出的 `kitsunescan-result.png`）均通过 `OutputGrid.restoreToInput` **强制还原为输入基础图尺寸**，与正式 App 的 L1/L2 坐标契约完全一致。
   - 「导出画质实验 ZIP」（`kitsunescan-quality.zip`）继续通过实验诊断接口保存**推理分辨率**下的 `original.png`、`model_input.png`、`ai_raw.png`、`score.png`（倍率大于 `1×` 时附带输入尺寸 `base_original.png`），并在 `metadata.json` 同时记录推理尺寸、输入/输出尺寸、引擎及配置版本与实际 EP 统计。
   - 缩回输入网格时的插值候选（当前 Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）保留为后续独立画质实验，不在本次契约重构中变更算子。
+
+私有 QNN APK 按开放 PR 独立交付，PR 关闭/合并后自动清理，main 固定链接不变。手动触发非 main 分支时，仅在可唯一关联同仓开放 PR 时上传；否则仅验证。详见 [私有 APK 交付生命周期](docs/PRIVATE_RELEASE_LIFECYCLE.md)。
