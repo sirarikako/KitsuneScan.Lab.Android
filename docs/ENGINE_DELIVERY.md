@@ -32,10 +32,10 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 ## 跨仓开发与验收
 
 - **算法实验型**覆盖模型、后端、算法、性能和画质优化。原则上先在 Lab 做专项真机实验，取得验收证据并冻结引擎后接入主 App。真实验收也可使用主 App 取得的同版本、同后端证据。
-- **功能协作型**覆盖接口扩展、辅助输出以及需要主 App 联合验证的功能。保留 Lab 功能 PR，核对最新 Lab main。在 GitHub Actions 的 Android Lab P0 中对候选分支执行 `workflow_dispatch`，核对其 `head_sha` 为候选完整 SHA，两个运行变体和 `android-native-smoke` 均须通过。PR CI 另行验证与主分支的合并结果。候选验证可选择 `verification_only`，保留完整构建、签名校验、16 KiB、R8、单测和模拟器门禁，跳过 Lab 私有 APK 上传。
+- **功能协作型**覆盖接口扩展、辅助输出以及需要主 App 联合验证的功能。保留 Lab 功能 PR，核对最新 Lab main。在 GitHub Actions 的 Android Lab P0 中对候选分支执行 `workflow_dispatch`，核对该运行与同仓 Lab PR、候选完整 SHA 及实际 checkout 一致。同一运行的同一次尝试内，两个运行变体和 `android-native-smoke` 均须通过。新版工作流在每个作业验证实际 checkout；旧版经核对的工作流在手动运行使用默认事件 SHA。PR CI 另行验证临时合并提交，PR head SHA 不作为该合并提交实际 checkout 的证明。候选验证可选择 `verification_only`，保留完整构建、签名校验、16 KiB、R8、单测和模拟器门禁，跳过 Lab 私有 APK 上传。
 - 主 App 通过 `external/engine` 子模块 gitlink 固定完整 SHA，在 `settings.gradle.kts` 仅挂载 `external/engine/engine-android` 为 `:engine`。开发分支与 PR 可引用有上述通过证据的候选 SHA，执行完整集成 CI，并按现有签名授权生成 Standard 或私有 QNN APK。候选流程固定 Lab 源仓与工作流。有需修改的 Lab 验证工作流时，先单独合入 Lab main，再用其验证候选。现行交付为源码子模块。
 - 主 App 的开发验证和正式合并分别检查。合并到主 App main 前，GitHub 必须通过 `Formal engine for main`，验证合并候选的 gitlink 精确对应 Lab main 上不可变的注释 `engine-vX.Y.Z` tag 及验收档案。主 App main 构建再次校验。Lab 维护者须保护 `engine-v*` tag 的更新与删除。
-- 功能协作型先由所有者使用固定签名主 App 真机验收。通过后记录实际证据、经授权合并 Lab 功能 PR、为包含验收档案的 Lab main 提交打注释 tag。核对冻结提交与实测候选的 `engine-android` 内容及共享构建输入（`gradle/`、`build.gradle.kts`、`gradle.properties`、`settings.gradle.kts`）一致。主 App PR 改钉该 tag 对应的提交，重新跑 CI 和 Review 后由所有者确认合并。
+- 功能协作型先由所有者使用固定签名主 App 真机验收。通过后记录实际证据、经授权合并 Lab 功能 PR、为包含验收档案的 Lab main 提交打注释 tag。核对冻结提交与实测候选的 `engine-android` 内容及共享构建输入（`gradle/`、`build.gradle.kts`、`gradle.properties`、`settings.gradle.kts`）一致，包含 Native、R8 消费规则和依赖。冻结允许追加验收档案、同步文档及仅更新引擎 Gradle 的默认 `engineVersion` 字符串。影响运行行为的改动应在新候选 SHA 上重新执行对应验收。主 App PR 改钉该 tag 对应的提交，重新跑 CI 和 Review 后由所有者确认合并。
 
 ## 工具链、Flavor 与 ABI 约定
 - 工具链对齐主仓：Gradle `9.9.2`、AGP `9.5.3`（内置 Kotlin 支持，子模块不声明 `org.jetbrains.kotlin.android` 插件且不硬编码插件版本）、Kotlin `2.4.21`、`compileSdk 37.1`、JVM target `17`、CI JDK `21`、NDK `27.2.12479018`、CMake `3.22.1`。`:engine-android` 保持 `minSdk = 33`，兼顾实验设备并满足主仓 `minSdk 36` 合并要求。
@@ -51,7 +51,7 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 - `engine-android/consumer-rules.pro` 保留 JNI 绑定与 ORT/OpenCV 必要符号；由 Lab `:app` Release（开启 R8 混淆压缩）构建、模拟器 R8 仪器测试以及主仓真实集成构建直接验证。
 
 ## 内部引擎验收档案模板（`docs/releases/engine-vX.Y.Z.md`）
-打 `engine-vX.Y.Z` tag 前，在 `docs/releases/engine-vX.Y.Z.md` 如实记录来源 commit、引擎／流水线／Schema／配置版本、ABI 和依赖哈希、许可审查，以及实际验收 App 版本、设备、系统、模型哈希、配置、实际后端、检查结果及 CI 链接。可用主 App 或 Lab App 真机证据。根据实际影响选画质、延迟、PSS、连续运行、取消或历史兼容等项目，并记录未覆盖项及原因。十轮量化作为需要比较性能或稳定性时的专项，不是每次接口变更的固定门禁。合成与模拟器检查分别记录。
+打 `engine-vX.Y.Z` tag 前，在 `docs/releases/engine-vX.Y.Z.md` 如实记录来源 commit、引擎／流水线／Schema／配置版本、ABI 和依赖哈希、许可审查，以及实际验收 App 版本（若冻结时更新了引擎版本标识，分别记录已测与正式版本）、设备、系统、模型哈希、配置、实际后端、检查结果及 CI 链接。可用主 App 或 Lab App 真机证据。根据实际影响选画质、延迟、PSS、连续运行、取消或历史兼容等项目，并记录未覆盖项及原因。十轮量化作为需要比较性能或稳定性时的专项，不是每次接口变更的固定门禁。合成与模拟器检查分别记录。
 
 维护者确认实际验收通过后按以下字段登记。测试引擎提交写完整 SHA，验收证据引用真实报告或记录。
 
