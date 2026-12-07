@@ -149,7 +149,12 @@ class EngineInternalParityTest {
         val cache = SessionCache()
         try {
             val source = bitmap("$tile-source.png")
-            fun run(threads: Int = 2, identity: String = "fixture", cancel: () -> Boolean = { false }) =
+            fun run(
+                threads: Int = 2,
+                identity: String = "fixture",
+                progress: (Int, Int) -> Unit = { _, _ -> },
+                cancel: () -> Boolean = { false }
+            ) =
                 Engine.run(
                     model,
                     source,
@@ -159,8 +164,9 @@ class EngineInternalParityTest {
                     threads,
                     cancel,
                     sessionCache = cache,
-                    modelIdentity = identity
-                ) { _, _ -> }
+                    modelIdentity = identity,
+                    progress = progress
+                )
             val cold = run()
             assertTrue(cold.log, cold.log.contains("Session: 新建"))
             assertTrue(cache.hasVerifiedSession)
@@ -173,11 +179,14 @@ class EngineInternalParityTest {
             assertTrue(changedThreads.log, changedThreads.log.contains("Session: 新建"))
             val changedIdentity = run(1, "fixture-new")
             assertTrue(changedIdentity.log, changedIdentity.log.contains("Session: 新建"))
-            var checks = 0
+            var completedTiles = 0
             try {
-                run(1, "fixture-new") { ++checks >= 5 }
-                fail("Must cancel")
+                run(1, "fixture-new", progress = { done, _ -> completedTiles = done }) {
+                    completedTiles > 0
+                }
+                fail("Must cancel after entering inference")
             } catch (_: CancellationException) {}
+            assertEquals(1, completedTiles)
             assertFalse(cache.hasVerifiedSession)
             assertTrue(run(1, "fixture-new").log.contains("Session: 新建"))
             cache.close()
