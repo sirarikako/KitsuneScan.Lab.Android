@@ -268,10 +268,12 @@ data class RestorationDiagnostics(
     val inferenceRaw: Bitmap,
     val score: Bitmap,
     val scaleMs: Long,
-    val log: String
+    val log: String,
+    val colorMask: Bitmap? = null,
+    val colorResult: Bitmap? = null
 ) {
     fun dispose() {
-        listOf(inferenceOriginal, modelInput, inferenceRaw, score)
+        listOfNotNull(inferenceOriginal, modelInput, inferenceRaw, score, colorMask, colorResult)
             .distinct()
             .forEach { if (!it.isRecycled) it.recycle() }
     }
@@ -783,7 +785,9 @@ class AndroidRestorationEngine internal constructor(
                                 inferenceRaw = checkNotNull(diagRaw),
                                 score = checkNotNull(raw.score),
                                 scaleMs = scaleMs,
-                                log = fullLog
+                                log = fullLog,
+                                colorMask = raw.colorMask,
+                                colorResult = raw.colorResult
                             )
                         )
                         transferredScaledToDiagnostics = scaled !== source
@@ -840,7 +844,7 @@ class AndroidRestorationEngine internal constructor(
                         whiteBackground = raw.whiteBackground
                     )
                 } catch (t: Throwable) {
-                    listOfNotNull(finalOutput, protectedInference, diagOriginal, diagRaw, raw.result, raw.preprocessed, raw.score)
+                    listOfNotNull(finalOutput, protectedInference, diagOriginal, diagRaw, raw.result, raw.preprocessed, raw.score, raw.colorMask, raw.colorResult)
                         .filter { it !== source && it !== scaled }
                         .distinct()
                         .forEach { if (!it.isRecycled) it.recycle() }

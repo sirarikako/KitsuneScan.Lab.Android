@@ -16,7 +16,8 @@ enum class MirrorEnhancement { NONE, HORIZONTAL_FLIP }
 /** Inference-affecting options, independent of runtime and composition policy. */
 @ExperimentalRestorationApi
 data class QualityInferenceOptions(
-    val mirror: MirrorEnhancement = MirrorEnhancement.NONE
+    val mirror: MirrorEnhancement = MirrorEnhancement.NONE,
+    val color: ColorPreeraseOptions = ColorPreeraseOptions()
 )
 
 /** Score is an uncalibrated model score, not a probability. */

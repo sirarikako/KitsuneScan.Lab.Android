@@ -31,7 +31,9 @@ internal data class RawEngineRun(
     val binaryReference: BinaryReference? = null,
     val whiteBackground: Int? = null,
     val qualityArtifacts: QualityArtifacts? = null,
-    val modelRunCount: Int = tileCount
+    val modelRunCount: Int = tileCount,
+    val colorMask: Bitmap? = null,
+    val colorResult: Bitmap? = null
 )
 
 @OptIn(ExperimentalRestorationApi::class)
@@ -98,9 +100,11 @@ internal object Engine {
         val input = ByteArray(n)
         val pre = if (diagnostics) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) else null
         val previewRgba = Mat()
+        var colorResult: ColorPreerase.Result? = null
         val prepStart = SystemClock.elapsedRealtime()
         try {
             Utils.bitmapToMat(source, rgba)
+            colorResult = ColorPreerase.apply(rgba, quality.color, diagnostics, cancelled)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
             Imgproc.adaptiveThreshold(
                 gray,
@@ -118,6 +122,8 @@ internal object Engine {
             }
         } catch (t: Throwable) {
             pre?.recycle()
+            colorResult?.mask?.recycle()
+            colorResult?.repaired?.recycle()
             throw t
         } finally {
             rgba.release()
@@ -129,6 +135,8 @@ internal object Engine {
             BinaryReference.fromThreshold(input, w, h, referenceWidth, referenceHeight, cancelled)
         } catch (failure: Throwable) {
             pre?.recycle()
+            colorResult?.mask?.recycle()
+            colorResult?.repaired?.recycle()
             throw failure
         }
         val prepMs = SystemClock.elapsedRealtime() - prepStart
@@ -311,6 +319,8 @@ internal object Engine {
             check()
         } catch (t: Throwable) {
             pre?.recycle()
+            colorResult?.mask?.recycle()
+            colorResult?.repaired?.recycle()
             throw t
         } finally {
             if (sessionCache == null) cache.close()
@@ -321,6 +331,8 @@ internal object Engine {
         } catch (t: Throwable) {
             result.recycle()
             pre?.recycle()
+            colorResult?.mask?.recycle()
+            colorResult?.repaired?.recycle()
             throw t
         }
         sample()
@@ -357,7 +369,9 @@ internal object Engine {
             binaryReference = reference,
             whiteBackground = THRESHOLD_WHITE,
             qualityArtifacts = floatScores?.let { QualityArtifacts(input, pixels, it, w, h) },
-            modelRunCount = done * if (mirrored) 2 else 1
+            modelRunCount = done * if (mirrored) 2 else 1,
+            colorMask = colorResult?.mask,
+            colorResult = colorResult?.repaired
         )
     }
 }
