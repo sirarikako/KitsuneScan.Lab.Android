@@ -33,7 +33,7 @@ inline jint argb(int r,int g,int b) {
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_kitsunescan_restoration_NativeBlend_accumulateNative(JNIEnv* env,jobject,jfloatArray band,jfloatArray rgb,
-    jfloatArray scores,jfloatArray weights,jint w,jint h,jint x,jint y,jint tile) {
+    jfloatArray scores,jfloatArray weights,jint w,jint h,jint x,jint y,jint tile,jboolean reducedScores) {
     Elements<jfloatArray,jfloat> B(env,band,0); if(!B.ptr) return JNI_FALSE;
     Elements<jfloatArray,jfloat> R(env,rgb,JNI_ABORT); if(!R.ptr) return JNI_FALSE;
     Elements<jfloatArray,jfloat> S(env,scores,JNI_ABORT); if(!S.ptr) return JNI_FALSE;
@@ -47,7 +47,7 @@ Java_com_kitsunescan_restoration_NativeBlend_accumulateNative(JNIEnv* env,jobjec
         for(int gx=left;gx<right;++gx,++p,b+=5,++wx) {
             const float weight=W.ptr[by]*W.ptr[wx];
             const float red=R.ptr[p],green=R.ptr[p+area],blue=R.ptr[p+2*area];
-            const float score=(S.ptr[p]+S.ptr[p+area]+S.ptr[p+2*area])/3.0f;
+            const float score=reducedScores?S.ptr[p]:(S.ptr[p]+S.ptr[p+area]+S.ptr[p+2*area])/3.0f;
             if(!std::isfinite(red)||!std::isfinite(green)||!std::isfinite(blue)||!std::isfinite(score)) return JNI_FALSE;
             B.ptr[b]+=pixel(red)*weight;
             B.ptr[b+1]+=pixel(green)*weight;

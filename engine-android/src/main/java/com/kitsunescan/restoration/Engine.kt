@@ -29,7 +29,9 @@ internal data class RawEngineRun(
     val sessionHit: Boolean,
     val providers: Map<String, ProviderStats>,
     val binaryReference: BinaryReference? = null,
-    val whiteBackground: Int? = null
+    val whiteBackground: Int? = null,
+    val qualityArtifacts: QualityArtifacts? = null,
+    val modelRunCount: Int = tileCount
 )
 
 @OptIn(ExperimentalRestorationApi::class)
@@ -55,6 +57,8 @@ internal object Engine {
         profileCacheDir: File? = null,
         referenceWidth: Int = source.width,
         referenceHeight: Int = source.height,
+        quality: QualityInferenceOptions = QualityInferenceOptions(),
+        captureArtifacts: Boolean = false,
         progress: (Int, Int) -> Unit
     ): RawEngineRun {
         require(sampleEvery in listOf(1, 8))
@@ -142,12 +146,16 @@ internal object Engine {
         var profileDone = false
         val pixels = IntArray(n)
         val maskPixels = IntArray(n)
+        val floatScores = if (captureArtifacts) FloatArray(n) else null
+        val mirrored = quality.mirror == MirrorEnhancement.HORIZONTAL_FLIP
         // Sliding band: retain only the overlap rows from the previous tile row.
         val bandHeight = step + 2 * margin
         val band = FloatArray(w * bandHeight * 5)
         val patch = FloatArray(3 * tile * tile)
         val restored = FloatArray(patch.size)
         val scores = FloatArray(patch.size)
+        val flippedRestored = if (mirrored) FloatArray(patch.size) else null
+        val flippedScores = if (mirrored) FloatArray(patch.size) else null
         val weights = FloatArray(bandHeight) { Tiles.weight(it, step) }
         val direct = ByteBuffer.allocateDirect(patch.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         val total = Tiles.count(w, h, tile)
@@ -213,18 +221,49 @@ internal object Engine {
                                 require(r.info.shape.contentEquals(shape) && m.info.shape.contentEquals(shape))
                                 val rf = r.floatBuffer
                                 val mf = m.floatBuffer
-                                if (blendMode != BlendMode.CLASSIC) {
+                                if (mirrored || blendMode != BlendMode.CLASSIC) {
                                     rf.get(restored)
                                     mf.get(scores)
                                 }
                                 copyNanos += SystemClock.elapsedRealtimeNanos() - copyStart
                                 val blendStart = SystemClock.elapsedRealtimeNanos()
-                                when (blendMode) {
-                                    BlendMode.CLASSIC -> NativeBlend.classic(band, rf, mf, w, h, x, y, tile)
-                                    BlendMode.BULK -> TileBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile)
-                                    BlendMode.NATIVE -> NativeBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile)
+                                if (!mirrored) {
+                                    when (blendMode) {
+                                        BlendMode.CLASSIC -> NativeBlend.classic(band, rf, mf, w, h, x, y, tile)
+                                        BlendMode.BULK -> TileBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile)
+                                        BlendMode.NATIVE -> NativeBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile)
+                                    }
+                                    blendNanos += SystemClock.elapsedRealtimeNanos() - blendStart
                                 }
-                                blendNanos += SystemClock.elapsedRealtimeNanos() - blendStart
+                            }
+                            if (mirrored) {
+                                check()
+                                val flipStart = SystemClock.elapsedRealtimeNanos()
+                                QualityAlgorithms.flipHorizontal(patch, tile, tile)
+                                direct.clear()
+                                direct.put(patch)
+                                direct.rewind()
+                                prepareNanos += SystemClock.elapsedRealtimeNanos() - flipStart
+                                val flipRunStart = SystemClock.elapsedRealtimeNanos()
+                                session.run(feeds).use { result ->
+                                    runNanos += SystemClock.elapsedRealtimeNanos() - flipRunStart
+                                    val copyStart = SystemClock.elapsedRealtimeNanos()
+                                    val r = result.get("restored").orElseThrow() as OnnxTensor
+                                    val m = result.get("mask").orElseThrow() as OnnxTensor
+                                    require(r.info.shape.contentEquals(shape) && m.info.shape.contentEquals(shape))
+                                    r.floatBuffer.get(checkNotNull(flippedRestored))
+                                    m.floatBuffer.get(checkNotNull(flippedScores))
+                                    copyNanos += SystemClock.elapsedRealtimeNanos() - copyStart
+                                }
+                                check()
+                                val mergeStart = SystemClock.elapsedRealtimeNanos()
+                                QualityAlgorithms.mergeMirrored(restored, scores, checkNotNull(flippedRestored), checkNotNull(flippedScores), tile, tile)
+                                when (blendMode) {
+                                    BlendMode.CLASSIC -> NativeBlend.classic(band, java.nio.FloatBuffer.wrap(restored), java.nio.FloatBuffer.wrap(scores), w, h, x, y, tile, reducedScores = true)
+                                    BlendMode.BULK -> TileBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, reducedScores = true)
+                                    BlendMode.NATIVE -> NativeBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, reducedScores = true)
+                                }
+                                blendNanos += SystemClock.elapsedRealtimeNanos() - mergeStart
                             }
                             if (!profileDone) {
                                 val profileStart = SystemClock.elapsedRealtimeNanos()
@@ -257,6 +296,7 @@ internal object Engine {
                                 maskPixels[gy * w + gx] = (0xff shl 24) or (s shl 16) or (s shl 8) or s
                             }
                         }
+                        if (floatScores != null) QualityAlgorithms.captureBandScores(band, floatScores, w, y, max(0, y - margin), end)
                         if (next < h) {
                             val retained = 2 * margin * w * 5
                             System.arraycopy(band, step * w * 5, band, 0, retained)
@@ -289,6 +329,7 @@ internal object Engine {
             "高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n" +
             "Session: ${if (sessionHit) "复用" else "新建"} · 模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n" +
             "推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\n" +
+            "镜像增强: ${quality.mirror.name} · 模型执行 ${done * if (mirrored) 2 else 1} 次\n" +
             "ORT.run ${runNanos / 1000000}ms · 首块 ${firstRunNanos / 1000000}ms\n" +
             "输入准备 ${prepareNanos / 1000000}ms · 输出及融合 ${(copyNanos + blendNanos) / 1000000}ms\n" +
             "输出读取 ${copyNanos / 1000000}ms · 分块融合 ${blendNanos / 1000000}ms\n" +
@@ -314,7 +355,9 @@ internal object Engine {
             sessionHit = sessionHit,
             providers = checkNotNull(trace).providers.toMap(),
             binaryReference = reference,
-            whiteBackground = THRESHOLD_WHITE
+            whiteBackground = THRESHOLD_WHITE,
+            qualityArtifacts = floatScores?.let { QualityArtifacts(input, pixels, it, w, h) },
+            modelRunCount = done * if (mirrored) 2 else 1
         )
     }
 }

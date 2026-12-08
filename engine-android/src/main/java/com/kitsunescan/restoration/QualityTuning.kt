@@ -1,0 +1,203 @@
+package com.kitsunescan.restoration
+
+import android.graphics.Bitmap
+import android.os.SystemClock
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CancellationException
+
+@ExperimentalRestorationApi
+enum class AiOutputMode { FULL, MASKED }
+
+@ExperimentalRestorationApi
+enum class MirrorEnhancement { NONE, HORIZONTAL_FLIP }
+
+/** Inference-affecting options, independent of runtime and composition policy. */
+@ExperimentalRestorationApi
+data class QualityInferenceOptions(
+    val mirror: MirrorEnhancement = MirrorEnhancement.NONE
+)
+
+/** Score is an uncalibrated model score, not a probability. */
+@ExperimentalRestorationApi
+data class QualityComposition(
+    val mode: AiOutputMode = AiOutputMode.FULL,
+    val handwritingThreshold: Float = 0.5f
+) {
+    init { require(handwritingThreshold.isFinite() && handwritingThreshold in 0f..1f) }
+}
+
+@ExperimentalRestorationApi
+enum class QualityImage { MODEL_INPUT, AI_RAW, SCORE, THRESHOLD_MASK, COMPOSED }
+
+@ExperimentalRestorationApi
+data class RecompositionOutput(
+    val output: RestorationOutput,
+    val composition: QualityComposition,
+    val recompositionMs: Long
+)
+
+/** Private immutable-by-ownership inference artifacts; no Session or caller Bitmap references. */
+@OptIn(ExperimentalRestorationApi::class)
+internal class QualityArtifacts(
+    private val binary: ByteArray,
+    private val restored: IntArray,
+    private val score: FloatArray,
+    val width: Int,
+    val height: Int
+) {
+    init {
+        require(width > 0 && height > 0 && width.toLong() * height == binary.size.toLong())
+        require(binary.size == restored.size && binary.size == score.size)
+    }
+
+    fun render(kind: QualityImage, policy: QualityComposition, cancelled: () -> Boolean): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            val row = IntArray(width)
+            for (y in 0 until height) {
+                if (cancelled()) throw CancellationException("已取消")
+                val start = y * width
+                for (x in row.indices) {
+                    val i = start + x
+                    val base = QualityAlgorithms.gray(binary[i].toInt() and 255)
+                    row[x] = when (kind) {
+                        QualityImage.MODEL_INPUT -> base
+                        QualityImage.AI_RAW -> restored[i]
+                        QualityImage.SCORE -> QualityAlgorithms.gray(Tiles.pixel(score[i]))
+                        QualityImage.THRESHOLD_MASK -> QualityAlgorithms.gray(
+                            if (score[i] >= policy.handwritingThreshold) 255 else 0
+                        )
+                        QualityImage.COMPOSED -> QualityAlgorithms.composePixel(base, restored[i], score[i], policy)
+                    }
+                }
+                bitmap.setPixels(row, 0, width, 0, y, width, 1)
+            }
+            if (cancelled()) throw CancellationException("已取消")
+            return bitmap
+        } catch (t: Throwable) {
+            bitmap.recycle()
+            throw t
+        }
+    }
+
+    /** Row-major Float32, little-endian, on the inference grid. Does not close the stream. */
+    fun writeScores(destination: OutputStream, cancelled: () -> Boolean) {
+        val row = ByteBuffer.allocate(width * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (y in 0 until height) {
+            if (cancelled()) throw CancellationException("已取消")
+            row.clear()
+            for (x in 0 until width) row.putFloat(score[y * width + x])
+            destination.write(row.array())
+        }
+    }
+}
+
+/**
+ * Explicit snapshot of one inference, not a cache lookup by mutable UI settings.
+ * The initial output and every returned Bitmap are caller-owned and independent.
+ * Close releases only the retained arrays, is idempotent, and waits for in-flight reads.
+ * Blocking methods must run on a worker. Cancellation is checked per row.
+ * Changing source/model/profile/inference settings requires a new snapshot.
+ * Session release (including closing the engine) does not invalidate a live snapshot.
+ */
+@ExperimentalRestorationApi
+class RecomposableRestoration internal constructor(
+    val initialOutput: RestorationOutput,
+    val inferenceOptions: QualityInferenceOptions,
+    val initialComposition: QualityComposition,
+    private var artifacts: QualityArtifacts?
+) : AutoCloseable {
+    private fun requireArtifacts(): QualityArtifacts = checkNotNull(artifacts) { "Inference snapshot closed" }
+
+    @Synchronized
+    fun copyInferenceImage(
+        kind: QualityImage,
+        composition: QualityComposition = initialComposition,
+        cancelled: () -> Boolean = { false }
+    ): Bitmap = requireArtifacts().render(kind, composition, cancelled)
+
+    @Synchronized
+    fun recompose(
+        composition: QualityComposition,
+        cancelled: () -> Boolean = { false }
+    ): RecompositionOutput {
+        val started = SystemClock.elapsedRealtime()
+        val inference = requireArtifacts().render(QualityImage.COMPOSED, composition, cancelled)
+        var result: Bitmap? = null
+        try {
+            val config = initialOutput.effectiveConfig
+            val restored = OutputGrid.restoreToInput(inference, config.inputWidth, config.inputHeight, config.outputInterpolation)
+            result = restored
+            if (cancelled()) throw CancellationException("已取消")
+            return RecompositionOutput(initialOutput.copy(bitmap = restored), composition, SystemClock.elapsedRealtime() - started)
+        } catch (t: Throwable) {
+            if (result !== inference) result?.recycle()
+            inference.recycle()
+            throw t
+        } finally {
+            if (result !== inference && !inference.isRecycled) inference.recycle()
+        }
+    }
+
+    @Synchronized
+    fun writeScores(destination: OutputStream, cancelled: () -> Boolean = { false }) =
+        requireArtifacts().writeScores(destination, cancelled)
+
+    @Synchronized
+    override fun close() { artifacts = null }
+}
+
+@OptIn(ExperimentalRestorationApi::class)
+internal object QualityAlgorithms {
+    fun gray(value: Int): Int = (0xff shl 24) or (value shl 16) or (value shl 8) or value
+
+    fun composePixel(base: Int, restored: Int, score: Float, policy: QualityComposition): Int =
+        if (policy.mode == AiOutputMode.FULL || score >= policy.handwritingThreshold) restored else base
+
+    fun captureBandScores(band: FloatArray, destination: FloatArray, width: Int, y: Int, first: Int, end: Int) {
+        for (gy in first until end) for (gx in 0 until width) {
+            val b = ((gy - y + Tiles.MARGIN) * width + gx) * 5
+            val weight = band[b + 4]
+            require(weight.isFinite() && weight > 0)
+            val score = band[b + 3] / weight
+            require(score.isFinite())
+            destination[gy * width + gx] = score.coerceIn(0f, 1f)
+        }
+    }
+
+    fun flipHorizontal(tensor: FloatArray, width: Int, height: Int) {
+        require(width > 0 && height > 0 && tensor.size == 3 * width * height)
+        val area = width * height
+        for (c in 0..2) for (y in 0 until height) for (x in 0 until width / 2) {
+            val a = c * area + y * width + x
+            val b = c * area + y * width + width - 1 - x
+            val v = tensor[a]
+            tensor[a] = tensor[b]
+            tensor[b] = v
+        }
+    }
+
+    /** Merge raw RGB and per-orientation reduced/clamped scores before pixel quantization. */
+    fun mergeMirrored(rgb: FloatArray, score: FloatArray, flippedRgb: FloatArray, flippedScore: FloatArray, width: Int, height: Int) {
+        require(width > 0 && height > 0)
+        val area = width * height
+        require(listOf(rgb, score, flippedRgb, flippedScore).all { it.size == area * 3 })
+        for (y in 0 until height) for (x in 0 until width) {
+            val i = y * width + x
+            val j = y * width + width - 1 - x
+            val a = (score[i] + score[i + area] + score[i + 2 * area]) / 3f
+            val b = (flippedScore[j] + flippedScore[j + area] + flippedScore[j + 2 * area]) / 3f
+            require(a.isFinite() && b.isFinite())
+            val s = (a.coerceIn(0f, 1f) + b.coerceIn(0f, 1f)) / 2f
+            for (c in 0..2) {
+                val k = i + c * area
+                val other = flippedRgb[j + c * area]
+                require(rgb[k].isFinite() && other.isFinite())
+                rgb[k] = (rgb[k] + other) / 2f
+                score[k] = s
+            }
+        }
+    }
+}

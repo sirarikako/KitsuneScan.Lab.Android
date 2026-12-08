@@ -248,7 +248,9 @@ sealed interface ModelValidationResult {
 @ExperimentalRestorationApi
 data class ExperimentalRestorationOptions(
     val blendMode: BlendMode = BlendMode.NATIVE,
-    val sampleEvery: Int = 8
+    val sampleEvery: Int = 8,
+    val quality: QualityInferenceOptions = QualityInferenceOptions(),
+    val composition: QualityComposition = QualityComposition()
 ) {
     init {
         require(sampleEvery == 1 || sampleEvery == 8)
@@ -308,7 +310,8 @@ data class ExecutionMetadata(
     val restoreGridMs: Long,
     val tileCount: Int,
     val peakSampledPssMiB: Long,
-    val diagnosticSummary: String
+    val diagnosticSummary: String,
+    val modelRunCount: Int = tileCount
 ) {
     val verificationScope: String
         get() = if (sessionHit) "cached_session_first_tile" else "current_session_first_tile"
@@ -584,8 +587,32 @@ class AndroidRestorationEngine internal constructor(
         sampleEvery = experimental.sampleEvery,
         onDiagnostics = onDiagnostics,
         cancelled = cancelled,
-        progress = progress
+        progress = progress,
+        quality = experimental.quality,
+        composition = experimental.composition
     )
+
+    /** One model inference with an explicitly retained Float32 recomposition snapshot. */
+    @ExperimentalRestorationApi
+    @Synchronized
+    fun restoreRecomposable(
+        model: ModelPackage,
+        source: Bitmap,
+        profile: ProcessingProfile,
+        runtime: RuntimeConfig = RuntimeConfig(),
+        experimental: ExperimentalRestorationOptions = ExperimentalRestorationOptions(),
+        onDiagnostics: ((RestorationDiagnostics) -> Unit)? = null,
+        cancelled: () -> Boolean = { false },
+        progress: (Int, Int) -> Unit = { _, _ -> }
+    ): RecomposableRestoration {
+        var captured: QualityArtifacts? = null
+        val output = restoreInternal(
+            model, source, profile, runtime, experimental.blendMode, experimental.sampleEvery,
+            onDiagnostics, cancelled, progress, experimental.quality, experimental.composition,
+            onArtifacts = { captured = it }
+        )
+        return RecomposableRestoration(output, experimental.quality, experimental.composition, checkNotNull(captured))
+    }
 
     @OptIn(ExperimentalRestorationApi::class)
     private fun restoreInternal(
@@ -597,7 +624,10 @@ class AndroidRestorationEngine internal constructor(
         sampleEvery: Int,
         onDiagnostics: ((RestorationDiagnostics) -> Unit)?,
         cancelled: () -> Boolean,
-        progress: (Int, Int) -> Unit
+        progress: (Int, Int) -> Unit,
+        quality: QualityInferenceOptions = QualityInferenceOptions(),
+        composition: QualityComposition = QualityComposition(),
+        onArtifacts: ((QualityArtifacts) -> Unit)? = null
     ): RestorationOutput {
         guard()
         check(!closed) { "Engine closed" }
@@ -629,6 +659,7 @@ class AndroidRestorationEngine internal constructor(
             val scaled = InferenceScaleAdapter.resize(source, plan, profile.interpolation)
             val scaleMs = SystemClock.elapsedRealtime() - scaleStart
             val captureDiagnostics = onDiagnostics != null
+            val captureArtifacts = onArtifacts != null || composition.mode == AiOutputMode.MASKED
             var transferredScaledToDiagnostics = false
 
             try {
@@ -637,6 +668,7 @@ class AndroidRestorationEngine internal constructor(
                     val sessionRef = if (runtime.reuseSession) cache else null
                     val runner = rawExecutor
                     return if (runner != null) {
+                        require(!captureArtifacts && quality == QualityInferenceOptions()) { "Injected executor does not implement quality experiments" }
                         runner.run(
                             model,
                             scaled,
@@ -672,7 +704,9 @@ class AndroidRestorationEngine internal constructor(
                             diagnostics = captureDiagnostics,
                             profileCacheDir = runtime.cacheDir,
                             referenceWidth = source.width,
-                            referenceHeight = source.height
+                            referenceHeight = source.height,
+                            quality = quality,
+                            captureArtifacts = captureArtifacts
                         ) { done, total ->
                             emitted = true
                             progress(done, total)
@@ -705,7 +739,9 @@ class AndroidRestorationEngine internal constructor(
                 var diagRaw: Bitmap? = null
                 try {
                     if (cancelled()) throw CancellationException("已取消")
-                    protectedInference = ContentProtection.apply(
+                    protectedInference = if (composition.mode == AiOutputMode.MASKED) {
+                        checkNotNull(raw.qualityArtifacts).render(QualityImage.COMPOSED, composition, cancelled)
+                    } else ContentProtection.apply(
                         strategy = profile.contentProtection,
                         inferenceOriginal = scaled,
                         inferenceRestored = raw.result,
@@ -726,6 +762,7 @@ class AndroidRestorationEngine internal constructor(
                         "${profile.scale}× | ${if (scaled === source) "无插值" else profile.interpolation.name} | " +
                         "窗口 ${profile.window} → $effectiveWindow | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
                     val fullLog = "$scaleReport\n${raw.log}" +
+                        "\n输出模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold}" +
                         (fallback?.let { "\n自动回退原因: $it" } ?: "")
 
                     if (onDiagnostics != null) {
@@ -779,8 +816,10 @@ class AndroidRestorationEngine internal constructor(
                         restoreGridMs = restoreGridMs,
                         tileCount = raw.tileCount,
                         peakSampledPssMiB = raw.peakPssMiB,
-                        diagnosticSummary = fullLog
+                        diagnosticSummary = fullLog,
+                        modelRunCount = raw.modelRunCount
                     )
+                    onArtifacts?.invoke(checkNotNull(raw.qualityArtifacts))
                     return RestorationOutput(
                         bitmap = checkNotNull(finalOutput),
                         effectiveConfig = EffectiveConfig(
