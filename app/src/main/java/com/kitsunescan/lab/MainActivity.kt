@@ -32,6 +32,37 @@ class MainActivity : Activity() {
     private var output: RestorationOutput? = null
     private var diagnostics: RestorationDiagnostics? = null
     private var diagnosticExport: DiagnosticExport? = null
+    private var retained: RecomposableRestoration? = null
+    private var composition = QualityComposition()
+    private var runParameters: org.json.JSONObject? = null
+    private var comparisonPreviews: Map<String, Bitmap> = emptyMap()
+    private var composedPreview: Bitmap? = null
+    private var maskPreview: Bitmap? = null
+    private var destroyed = false
+    private lateinit var mirror: CheckBox
+    private lateinit var colorEnabled: CheckBox
+    private lateinit var colorColors: Spinner
+    private lateinit var colorMethod: Spinner
+    private lateinit var colorStrength: SeekBar
+    private lateinit var colorDilation: Spinner
+    private lateinit var mode: Spinner
+    private lateinit var threshold: SeekBar
+    private lateinit var thresholdLabel: TextView
+    private lateinit var compare: Spinner
+    private lateinit var comparisonLabel: TextView
+    private lateinit var comparisonLeft: ImageView
+    private lateinit var comparisonRight: ImageView
+    private lateinit var comparisonZoomBar: SeekBar
+    private var zoom = 1f
+    private var centerX = 0.5f
+    private var centerY = 0.5f
+    private lateinit var clearButton: Button
+    private var draggingThreshold = false
+    private val previewGeneration = java.util.concurrent.atomic.AtomicLong()
+    private var previewRunning = false
+    private var transientPreview: Pair<Bitmap, Bitmap>? = null
+    private val adjustment = Runnable { applyComposition() }
+    private val dragAdjustment = Runnable { requestDragPreview() }
     private lateinit var status: TextView
     private lateinit var originalView: ImageView
     private lateinit var resultView: ImageView
@@ -71,8 +102,31 @@ class MainActivity : Activity() {
     }
 
     private fun clearRunArtifacts() {
+        threshold.removeCallbacks(adjustment)
+        threshold.removeCallbacks(dragAdjustment)
+        previewGeneration.incrementAndGet()
+        draggingThreshold = false
         originalView.setImageDrawable(null)
         resultView.setImageDrawable(null)
+        comparisonLeft.setImageDrawable(null)
+        comparisonRight.setImageDrawable(null)
+        zoom = 1f
+        centerX = 0.5f
+        centerY = 0.5f
+        comparisonZoomBar.progress = 0
+        comparisonLabel.text = ""
+        val initialBitmap = retained?.initialOutput?.bitmap
+        retained?.close()
+        retained = null
+        transientPreview?.let { it.first.recycle(); it.second.recycle() }
+        transientPreview = null
+        comparisonPreviews.values.forEach { it.recycle() }
+        comparisonPreviews = emptyMap()
+        composedPreview?.recycle()
+        maskPreview?.recycle()
+        composedPreview = null
+        maskPreview = null
+        runParameters = null
         val prevOut = output
         val prevDiag = diagnostics
         val prevBase = currentBaseBitmap
@@ -81,7 +135,9 @@ class MainActivity : Activity() {
         diagnosticExport = null
         currentBaseBitmap = null
         prevDiag?.dispose()
-        if (prevOut != null && !prevOut.bitmap.isRecycled) prevOut.bitmap.recycle()
+        listOfNotNull(prevOut?.bitmap, initialBitmap).distinct().forEach {
+            if (!it.isRecycled) it.recycle()
+        }
         if (prevBase != null && !prevBase.isRecycled) prevBase.recycle()
     }
 
@@ -109,6 +165,21 @@ class MainActivity : Activity() {
         scaleWindow = CheckBox(this).apply { text = "高斯窗口随放大倍率调整"; layout.addView(this) }
         text("高斯局部窗口（11–151 奇数）"); window = number("101")
         text("二值化偏移"); offset = number("10")
+        text("AI 画质参数（改变推理配置需重新处理）")
+        mirror = CheckBox(this).apply { text = "水平镜像双次推理"; layout.addView(this) }
+        colorEnabled = CheckBox(this).apply { text = "彩笔预擦除（可能擦除彩色印刷内容）"; layout.addView(this) }
+        text("彩笔颜色"); colorColors = spinner(listOf("红色", "蓝色", "红蓝"), 2)
+        text("彩笔检测方法"); colorMethod = spinner(InkDetection.entries.map { it.name }, InkDetection.COMBINED.ordinal)
+        val strengthLabel = text("彩笔识别强度：50")
+        colorStrength = SeekBar(this).apply {
+            max = 100; progress = 50; layout.addView(this)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { strengthLabel.text = "彩笔识别强度：$value" }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }
+        text("彩笔掩膜扩张（推理像素）"); colorDilation = spinner(listOf("0", "1", "2", "3"), 0)
         val libs = File(applicationInfo.nativeLibraryDir)
         val dspSetup = runCatching { Backend.configureDspPath(libs.absolutePath) }.exceptionOrNull()
         backends = Backend.available(libs.absolutePath)
@@ -128,6 +199,15 @@ class MainActivity : Activity() {
         runButton = button("开始处理") { start() }
         repeatButton = button("连续10轮测试（同图，首轮冷启动）") { start(10) }
         cancelButton = button("取消（分块边界）") { cancelled.set(true) }
+        clearButton = button("清理结果 / 修改推理参数") {
+            clearRunArtifacts()
+            status.text = "结果已清理；可修改推理参数"
+            controls(false)
+        }
+        text("结果合成（推理后可直接调整）")
+        mode = spinner(listOf("完整修复 FULL", "掩膜修复 MASKED"), 0)
+        thresholdLabel = text("手写分数阈值：0.50（FULL 不生效）")
+        threshold = SeekBar(this).apply { max = 20; progress = 10; layout.addView(this) }
         saveButton = button("保存结果 PNG（输入尺寸）") {
             if (output != null) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 type = "image/png"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_TITLE, "kitsunescan-result.png")
@@ -155,18 +235,106 @@ class MainActivity : Activity() {
         originalView = ImageView(this).apply { adjustViewBounds = true; maxHeight = 800; layout.addView(this) }
         text("结果（输入尺寸）/ 推理尺度诊断")
         resultView = ImageView(this).apply { adjustViewBounds = true; maxHeight = 800; layout.addView(this) }
-        val diagnostic = spinner(listOf("结果（输入尺寸）", "模型输入（推理尺度）", "手写分数（推理尺度）"), 0)
-        diagnostic.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                val bitmap = when (pos) {
-                    1 -> diagnostics?.modelInput
-                    2 -> diagnostics?.score
-                    else -> output?.bitmap
+        text("推理网格对比（左右同一坐标范围）")
+        compare = spinner(listOf("二值模型输入 / AI 原始结果", "二值模型输入 / 当前合成结果", "AI 原始结果 / 当前合成结果", "彩色原图 / 彩笔预擦除", "手写分数 / 阈值掩膜", "彩笔检测掩膜 / 彩笔预擦除"), 0)
+        comparisonLabel = text("")
+        val pair = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layout.addView(this) }
+        fun compareView() = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.MATRIX
+            pair.addView(this, LinearLayout.LayoutParams(0, (300 * resources.displayMetrics.density).toInt(), 1f))
+        }
+        comparisonLeft = compareView()
+        comparisonRight = compareView()
+        val zoomLabel = text("同步缩放：1×；拖动任一对比图同步平移")
+        comparisonZoomBar = SeekBar(this).apply {
+            max = 6; progress = 0; layout.addView(this)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    zoom = 1f + value * 0.5f
+                    zoomLabel.text = "同步缩放：${zoom}×；拖动任一对比图同步平移"
+                    updateComparisonMatrices()
                 }
-                if (bitmap != null) resultView.setImageBitmap(bitmap)
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }
+        for (view in listOf(comparisonLeft, comparisonRight)) {
+            view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateComparisonMatrices() }
+            var lastX = 0f
+            var lastY = 0f
+            view.setOnTouchListener { v, event ->
+                val drawable = view.drawable ?: return@setOnTouchListener false
+                if (zoom <= 1f) return@setOnTouchListener false
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        lastX = event.x; lastY = event.y
+                        v.parent.requestDisallowInterceptTouchEvent(true)
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dw = drawable.intrinsicWidth.toFloat()
+                        val dh = drawable.intrinsicHeight.toFloat()
+                        val factor = min(view.width / dw, view.height / dh) * zoom
+                        if (factor > 0f) {
+                            centerX = ComparisonPan.clampCenter(centerX - (event.x-lastX)/(dw*factor), view.width.toFloat(), dw*factor)
+                            centerY = ComparisonPan.clampCenter(centerY - (event.y-lastY)/(dh*factor), view.height.toFloat(), dh*factor)
+                            updateComparisonMatrices()
+                        }
+                        lastX = event.x; lastY = event.y
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        v.parent.requestDisallowInterceptTouchEvent(false)
+                        v.performClick(); true
+                    }
+                    else -> true
+                }
             }
         }
+        compare.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { refreshComparison() }
+        }
+        colorEnabled.setOnCheckedChangeListener { _, _ -> if (!busy) controls(false) }
+        mode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                refreshThreshold()
+                if (!busy) applyComposition()
+            }
+        }
+        threshold.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                refreshThreshold()
+                if (fromUser && !busy && retained != null) {
+                    threshold.removeCallbacks(adjustment)
+                    saveButton.isEnabled = false
+                    exportButton.isEnabled = false
+                    if (draggingThreshold) {
+                        previewGeneration.incrementAndGet()
+                        threshold.removeCallbacks(dragAdjustment)
+                        threshold.postDelayed(dragAdjustment, 70)
+                    } else {
+                        // Keyboard/accessibility changes have no touch-stop callback.
+                        threshold.postDelayed(adjustment, 180)
+                    }
+                }
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {
+                if (busy || retained == null) return
+                draggingThreshold = true
+                threshold.removeCallbacks(adjustment)
+                controls(false)
+                status.text = "阈值预览（松手后生成完整结果）"
+            }
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                draggingThreshold = false
+                threshold.removeCallbacks(adjustment)
+                threshold.removeCallbacks(dragAdjustment)
+                previewGeneration.incrementAndGet()
+                if (!busy) applyComposition()
+            }
+        })
         val existing = File(cacheDir, "strnet2.onnx")
         val previousHash = getPreferences(MODE_PRIVATE).getString("modelHash", null)
         if (existing.isFile && previousHash != null) {
@@ -179,12 +347,214 @@ class MainActivity : Activity() {
     }
 
     private fun controls(value: Boolean) {
-        busy = value; modelButton.isEnabled = !value; encryptedButton.isEnabled = !value; imageButton.isEnabled = !value
-        runButton.isEnabled = !value && model != null && image != null
+        busy = value
+        val available = !value && !draggingThreshold
+        modelButton.isEnabled = available; encryptedButton.isEnabled = available; imageButton.isEnabled = available
+        runButton.isEnabled = available && model != null && image != null
         repeatButton.isEnabled = runButton.isEnabled
-        cancelButton.isEnabled = value; saveButton.isEnabled = !value && output != null; probeButton.isEnabled = !value
-        exportButton.isEnabled = !value && diagnosticExport != null
-        listOf(tile, edge, scale, interpolation, scaleWindow, window, offset, threads, backend, strict, blend, samples, reuseSession, releaseSession).forEach { it.isEnabled = !value }
+        val pending = retained != null && mode.selectedItemPosition >= 0 && selectedComposition() != composition
+        cancelButton.isEnabled = value; saveButton.isEnabled = available && !pending && output != null; probeButton.isEnabled = available
+        exportButton.isEnabled = available && !pending && diagnosticExport != null
+        if (available && pending && !destroyed) {
+            threshold.removeCallbacks(adjustment)
+            threshold.post(adjustment)
+        }
+        val editable = available && retained == null
+        listOf(tile, edge, scale, interpolation, scaleWindow, window, offset, threads, backend, strict, blend, samples, reuseSession, mirror, colorEnabled).forEach { it.isEnabled = editable }
+        listOf(colorColors, colorMethod, colorStrength, colorDilation).forEach { it.isEnabled = editable && colorEnabled.isChecked }
+        releaseSession.isEnabled = available
+        clearButton.isEnabled = available && (retained != null || currentBaseBitmap != null)
+        mode.isEnabled = available
+        compare.isEnabled = !value
+        refreshThreshold()
+    }
+
+    private fun selectedComposition() = QualityComposition(
+        AiOutputMode.entries[mode.selectedItemPosition], threshold.progress / 20f
+    )
+
+    private fun refreshThreshold() {
+        val full = mode.selectedItemPosition == 0
+        threshold.isEnabled = !busy && !full
+        thresholdLabel.text = "手写分数阈值：${"%.2f".format(java.util.Locale.ROOT, threshold.progress / 20f)}" +
+            if (full) "（FULL 不生效）" else "（分数，非概率）"
+    }
+
+    private fun refreshComparison() {
+        val images = comparisonPreviews
+        val pair = when (compare.selectedItemPosition) {
+            1 -> images["input"] to (transientPreview?.first ?: composedPreview)
+            2 -> images["raw"] to (transientPreview?.first ?: composedPreview)
+            3 -> images["original"] to images["color"]
+            4 -> images["score"] to (transientPreview?.second ?: maskPreview)
+            5 -> images["colorMask"] to images["color"]
+            else -> images["input"] to images["raw"]
+        }
+        comparisonLeft.setImageBitmap(pair.first)
+        comparisonRight.setImageBitmap(pair.second)
+        updateComparisonMatrices()
+        comparisonLabel.text = when {
+            images.isEmpty() -> ""
+            pair.first == null || pair.second == null -> "当前对比图未生成（彩笔功能需开启）"
+            else -> compare.selectedItem.toString()
+        }
+    }
+
+    private fun updateComparisonMatrices() {
+        val views = listOf(comparisonLeft, comparisonRight)
+        // Clamp shared state to the intersection of both visible image ranges,
+        // including when zoom, layout or the selected comparison changes.
+        for (view in views) {
+            val drawable = view.drawable ?: continue
+            val dw = drawable.intrinsicWidth.toFloat()
+            val dh = drawable.intrinsicHeight.toFloat()
+            if (view.width <= 0 || view.height <= 0 || dw <= 0 || dh <= 0) continue
+            val factor = min(view.width / dw, view.height / dh) * zoom
+            centerX = ComparisonPan.clampCenter(centerX, view.width.toFloat(), dw*factor)
+            centerY = ComparisonPan.clampCenter(centerY, view.height.toFloat(), dh*factor)
+        }
+        for (view in views) {
+            val drawable = view.drawable ?: continue
+            val dw = drawable.intrinsicWidth.toFloat()
+            val dh = drawable.intrinsicHeight.toFloat()
+            if (view.width <= 0 || view.height <= 0 || dw <= 0 || dh <= 0) continue
+            val factor = min(view.width / dw, view.height / dh) * zoom
+            val displayedW = dw * factor
+            val displayedH = dh * factor
+            val left = if (displayedW <= view.width) (view.width-displayedW)/2f
+                else (view.width/2f-centerX*displayedW).coerceIn(view.width-displayedW,0f)
+            val top = if (displayedH <= view.height) (view.height-displayedH)/2f
+                else (view.height/2f-centerY*displayedH).coerceIn(view.height-displayedH,0f)
+            view.imageMatrix = android.graphics.Matrix().apply { setScale(factor,factor); postTranslate(left,top) }
+        }
+    }
+
+    private fun makeComparisonPreviews(diag: RestorationDiagnostics): Map<String, Bitmap> {
+        val result = mutableMapOf<String, Bitmap>()
+        try {
+            for ((name, source) in listOf("input" to diag.modelInput, "raw" to diag.inferenceRaw,
+                "original" to diag.inferenceOriginal, "score" to diag.score, "color" to diag.colorResult,
+                "colorMask" to diag.colorMask)) {
+                if (source == null) continue
+                if (cancelled.get()) throw CancellationException()
+                val ratio = min(1.0, 1600.0 / max(source.width, source.height))
+                val w = max(1, (source.width * ratio).roundToInt())
+                val h = max(1, (source.height * ratio).roundToInt())
+                val preview = Bitmap.createScaledBitmap(source, w, h, false)
+                result[name] = if (preview === source) checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false)) else preview
+            }
+            return result
+        } catch (t: Throwable) {
+            result.values.forEach { it.recycle() }
+            throw t
+        }
+    }
+
+    private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
+        maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Pair<Bitmap, Bitmap> {
+        val composed = cache.copyPreviewImage(QualityImage.COMPOSED, policy, maxEdge = maxEdge, cancelled = stop)
+        try {
+            return composed to cache.copyPreviewImage(QualityImage.THRESHOLD_MASK, policy, maxEdge = maxEdge, cancelled = stop)
+        } catch (t: Throwable) { composed.recycle(); throw t }
+    }
+
+    private fun requestDragPreview() {
+        val cache = retained ?: return
+        if (!draggingThreshold || busy || destroyed || previewRunning) return
+        val ticket = previewGeneration.get()
+        val policy = selectedComposition()
+        previewRunning = true
+        executor.execute {
+            val images = try {
+                makePreview(cache, policy, maxEdge = 1200, stop = { previewGeneration.get() != ticket })
+            } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+            runOnUiThread {
+                previewRunning = false
+                if (!destroyed && draggingThreshold && !busy && retained === cache && previewGeneration.get() == ticket) {
+                    if (images != null) {
+                        val old = transientPreview
+                        transientPreview = images
+                        resultView.setImageBitmap(images.first)
+                        refreshComparison()
+                        old?.let { it.first.recycle(); it.second.recycle() }
+                    }
+                } else {
+                    images?.let { it.first.recycle(); it.second.recycle() }
+                    if (!destroyed && draggingThreshold && !busy && retained != null) {
+                        threshold.removeCallbacks(dragAdjustment)
+                        threshold.post(dragAdjustment)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearDragPreview() {
+        previewGeneration.incrementAndGet()
+        threshold.removeCallbacks(dragAdjustment)
+        val old = transientPreview
+        transientPreview = null
+        resultView.setImageBitmap(output?.bitmap)
+        refreshComparison()
+        old?.let { it.first.recycle(); it.second.recycle() }
+    }
+
+    private fun applyComposition() {
+        val cache = retained ?: return
+        if (busy || destroyed || draggingThreshold) return
+        threshold.removeCallbacks(adjustment)
+        clearDragPreview()
+        val policy = selectedComposition()
+        if (policy == composition) { status.text = lastReport; controls(false); return }
+        cancelled.set(false)
+        controls(true)
+        status.text = "重新合成（不调用模型）…"
+        executor.execute {
+            var result: RestorationOutput? = null
+            var preview: Pair<Bitmap, Bitmap>? = null
+            try {
+                val recomposed = cache.recompose(policy) { cancelled.get() }
+                val out = recomposed.output
+                result = out
+                val images = makePreview(cache, policy)
+                preview = images
+                val report = out.execution.diagnosticSummary + "\n重新合成 ${policy.mode.name} / ${policy.handwritingThreshold} · ${recomposed.recompositionMs}ms · 无模型执行"
+                val export = DiagnosticExport(out, checkNotNull(diagnostics), checkNotNull(runParameters), report,
+                    currentBaseBitmap?.takeIf { out.effectiveConfig.profile.scale > 1.0 }, cache, policy, recomposed.recompositionMs)
+                runOnUiThread {
+                    if (destroyed) {
+                        out.bitmap.recycle(); images.first.recycle(); images.second.recycle()
+                        return@runOnUiThread
+                    }
+                    val old = output
+                    val oldComposed = composedPreview
+                    val oldMask = maskPreview
+                    output = out
+                    composition = policy
+                    composedPreview = images.first
+                    maskPreview = images.second
+                    diagnosticExport = export
+                    resultView.setImageBitmap(out.bitmap)
+                    refreshComparison()
+                    old?.bitmap?.takeIf { it !== cache.initialOutput.bitmap }?.recycle()
+                    oldComposed?.recycle(); oldMask?.recycle()
+                    lastReport = report; status.text = report; controls(false)
+                }
+                result = null
+                preview = null
+            } catch (t: Throwable) {
+                result?.bitmap?.recycle()
+                preview?.first?.recycle(); preview?.second?.recycle()
+                runOnUiThread {
+                    if (!destroyed) {
+                        mode.setSelection(composition.mode.ordinal)
+                        threshold.progress = (composition.handwritingThreshold * 20).roundToInt()
+                        status.text = "重新合成失败：${t.message}"
+                        controls(false)
+                    }
+                }
+            }
+        }
     }
 
     private fun pick(code: Int, type: String) {
@@ -324,6 +694,12 @@ class MainActivity : Activity() {
         val blendMode = BlendMode.values()[blend.selectedItemPosition]
         val sampleEvery = samples.selectedItem.toString().toInt()
         val reuse = reuseSession.isChecked
+        val quality = QualityInferenceOptions(
+            mirror = if (mirror.isChecked) MirrorEnhancement.HORIZONTAL_FLIP else MirrorEnhancement.NONE,
+            color = ColorPreeraseOptions(colorEnabled.isChecked, InkColors.entries[colorColors.selectedItemPosition],
+                InkDetection.entries[colorMethod.selectedItemPosition], colorStrength.progress, colorDilation.selectedItemPosition)
+        )
+        val policy = selectedComposition()
         if (repeat > 1 && !reuse) {
             status.text = "连续测试请先勾选 Session 复用"; return
         }
@@ -370,7 +746,7 @@ class MainActivity : Activity() {
                 baseImage = flattened
                 runOnUiThread {
                     currentBaseBitmap = flattened
-                    originalView.setImageBitmap(flattened)
+                    if (!destroyed) originalView.setImageBitmap(flattened)
                 }
 
                 val profile = ProcessingProfile.experimental(
@@ -391,25 +767,28 @@ class MainActivity : Activity() {
                 )
                 val experimental = ExperimentalRestorationOptions(
                     blendMode = blendMode,
-                    sampleEvery = sampleEvery
+                    sampleEvery = sampleEvery,
+                    quality = quality,
+                    composition = policy
                 )
 
                 for (index in 1..repeat) {
                     if (cancelled.get()) throw CancellationException("已取消")
                     var capturedDiagnostics: RestorationDiagnostics? = null
-                    val out = restorationEngine.restore(
-                        model = modelPkg,
-                        source = flattened,
-                        profile = profile,
-                        runtime = runtime,
-                        experimental = experimental,
-                        onDiagnostics = if (index == repeat) { diag -> capturedDiagnostics = diag } else null,
-                        cancelled = { cancelled.get() }
-                    ) { done, total ->
+                    val progress: (Int, Int) -> Unit = { done, total ->
                         runOnUiThread {
                             status.text = "${if (repeat > 1) "第 $index/$repeat 轮 · " else ""}${chosen.label} 推理 $done / $total"
                         }
                     }
+                    val cache = if (index == repeat) restorationEngine.restoreRecomposable(
+                        model = modelPkg, source = flattened, profile = profile, runtime = runtime,
+                        experimental = experimental, onDiagnostics = { capturedDiagnostics = it },
+                        cancelled = { cancelled.get() }, progress = progress
+                    ) else null
+                    val out = cache?.initialOutput ?: restorationEngine.restore(
+                        model = modelPkg, source = flattened, profile = profile, runtime = runtime,
+                        experimental = experimental, cancelled = { cancelled.get() }, progress = progress
+                    )
                     val exec = out.execution
                     rounds.add(BenchmarkRound(exec.totalMs, exec.ortRunMs, exec.peakSampledPssMiB, exec.sessionHit, exec.diagnosticSummary))
                     if (index < repeat) {
@@ -458,26 +837,56 @@ class MainActivity : Activity() {
                             put("repeat_requested", repeat)
                             put("exported_round", index)
                         }
-                        val snapshot = DiagnosticExport(
-                            output = out,
-                            diagnostics = diag,
-                            parameters = parameters,
-                            report = report,
-                            baseOriginal = if (factor > 1.0) flattened else null
-                        )
-                        runOnUiThread {
-                            diagnostics = diag
-                            diagnosticExport = snapshot
-                            output = out
-                            resultView.setImageBitmap(out.bitmap)
-                            lastReport = report
-                            status.text = display
-                            controls(false)
+                        val retainedResult = checkNotNull(cache)
+                        var preview: Pair<Bitmap, Bitmap>? = null
+                        var staticPreviews: Map<String, Bitmap> = emptyMap()
+                        try {
+                            val images = makePreview(retainedResult, policy)
+                            preview = images
+                            val comparisons = makeComparisonPreviews(diag)
+                            staticPreviews = comparisons
+                            val snapshot = DiagnosticExport(
+                                output = out, diagnostics = diag, parameters = parameters, report = report,
+                                baseOriginal = if (factor > 1.0) flattened else null,
+                                retained = retainedResult, composition = policy
+                            )
+                            runOnUiThread {
+                                if (destroyed) {
+                                    retainedResult.close(); diag.dispose(); out.bitmap.recycle()
+                                    images.first.recycle(); images.second.recycle()
+                                    comparisons.values.forEach { it.recycle() }
+                                    return@runOnUiThread
+                                }
+                                retained = retainedResult
+                                comparisonPreviews = comparisons
+                                composition = policy
+                                runParameters = parameters
+                                composedPreview = images.first
+                                maskPreview = images.second
+                                diagnostics = diag
+                                diagnosticExport = snapshot
+                                output = out
+                                resultView.setImageBitmap(out.bitmap)
+                                refreshComparison()
+                                lastReport = report
+                                status.text = display
+                                controls(false)
+                            }
+                        } catch (t: Throwable) {
+                            retainedResult.close(); diag.dispose(); out.bitmap.recycle()
+                            preview?.first?.recycle(); preview?.second?.recycle()
+                            staticPreviews.values.forEach { it.recycle() }
+                            throw t
                         }
                     }
                 }
             } catch (e: Exception) {
-                runCatching { restorationEngine.releaseSession() }
+                // Validation / cooperative cancellation before or after inference does not
+                // invalidate a verified session. SessionCache itself discards any session
+                // whose active execution fails, including cancellation inside its block.
+                if (e !is IllegalArgumentException && e !is CancellationException) {
+                    runCatching { restorationEngine.releaseSession() }
+                }
                 val details = "处理结束: ${e.message}" + if (chosen == Backend.GPU || chosen == Backend.NPU) "\n" + BackendDiagnostics.nativeLogs(since) else ""
                 val report = partialReport(details)
                 runOnUiThread {
@@ -503,9 +912,16 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         cancelled.set(true)
-        // Queue disposal on the same worker, after any in-flight inference.
-        executor.execute { runCatching { restorationEngine.close() } }
+        previewGeneration.incrementAndGet()
+        threshold.removeCallbacks(adjustment)
+        threshold.removeCallbacks(dragAdjustment)
+        // Clear on the UI thread after queued worker tasks have finished using the bitmaps.
+        executor.execute {
+            runCatching { restorationEngine.close() }
+            runOnUiThread { clearRunArtifacts() }
+        }
         executor.shutdown()
         super.onDestroy()
     }

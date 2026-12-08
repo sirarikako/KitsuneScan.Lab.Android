@@ -117,3 +117,7 @@ S25 0.2.3 HTP/C++ 3000×4000、88块，总计15008ms，模型加载4595ms、ORT.
   - 缩回输入网格时的插值候选（当前 Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）保留为后续独立画质实验，不在本次契约重构中变更算子。
 
 私有 QNN APK 按开放 PR 独立交付，PR 关闭/合并后自动清理，main 固定链接不变。手动触发非 main 分支时，仅在可唯一关联同仓开放 PR 时上传；否则仅验证。详见 [私有 APK 交付生命周期](docs/PRIVATE_RELEASE_LIFECYCLE.md)。
+
+## 画质调节实验候选
+
+新增 FULL/MASKED、Float32 手写分数阈值与免推理重合成、水平镜像增强、彩笔预擦除及强度/扩张配置，默认保持原 FULL 管线。Lab 可对比二值模型输入与修复/合成结果并导出完整诊断 ZIP。接口、内存、Windows 差异与验收计划见 [QUALITY_TUNING_API.md](docs/QUALITY_TUNING_API.md)。该候选尚未真机冻结，早期版本历史记录的 8 位分数及输出尺寸语义不适用于此新增候选能力。
