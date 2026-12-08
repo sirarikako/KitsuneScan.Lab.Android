@@ -270,7 +270,9 @@ data class RestorationDiagnostics(
     val scaleMs: Long,
     val log: String,
     val colorMask: Bitmap? = null,
-    val colorResult: Bitmap? = null
+    val colorResult: Bitmap? = null,
+    val inferenceOptions: QualityInferenceOptions = QualityInferenceOptions(),
+    val initialComposition: QualityComposition = QualityComposition()
 ) {
     fun dispose() {
         listOfNotNull(inferenceOriginal, modelInput, inferenceRaw, score, colorMask, colorResult)
@@ -735,21 +737,17 @@ class AndroidRestorationEngine internal constructor(
                     execute(chosen)
                 }
 
+                var composedInference: Bitmap? = null
                 var protectedInference: Bitmap? = null
                 var finalOutput: Bitmap? = null
                 var diagOriginal: Bitmap? = null
                 var diagRaw: Bitmap? = null
                 try {
                     if (cancelled()) throw CancellationException("已取消")
-                    protectedInference = if (composition.mode == AiOutputMode.MASKED) {
+                    composedInference = if (composition.mode == AiOutputMode.MASKED) {
                         checkNotNull(raw.qualityArtifacts).render(QualityImage.COMPOSED, composition, cancelled)
-                    } else ContentProtection.apply(
-                        strategy = profile.contentProtection,
-                        inferenceOriginal = scaled,
-                        inferenceRestored = raw.result,
-                        scorePixels = null,
-                        capabilities = model.capabilities
-                    )
+                    } else raw.result
+                    protectedInference = ContentProtection.apply(profile.contentProtection, composedInference)
                     val restoreStart = SystemClock.elapsedRealtime()
                     finalOutput = OutputGrid.restoreToInput(
                         inferenceResult = protectedInference,
@@ -764,7 +762,8 @@ class AndroidRestorationEngine internal constructor(
                         "${profile.scale}× | ${if (scaled === source) "无插值" else profile.interpolation.name} | " +
                         "窗口 ${profile.window} → $effectiveWindow | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
                     val fullLog = "$scaleReport\n${raw.log}" +
-                        "\n输出模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold}" +
+                        "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold}" +
+                        "\n彩笔预擦除: ${quality.color.enabled} · 颜色: ${quality.color.colors.name} · 方法: ${quality.color.method.name} · 强度: ${quality.color.strength} · 扩张: ${quality.color.dilation}px (推理网格)" +
                         (fallback?.let { "\n自动回退原因: $it" } ?: "")
 
                     if (onDiagnostics != null) {
@@ -787,17 +786,19 @@ class AndroidRestorationEngine internal constructor(
                                 scaleMs = scaleMs,
                                 log = fullLog,
                                 colorMask = raw.colorMask,
-                                colorResult = raw.colorResult
+                                colorResult = raw.colorResult,
+                                inferenceOptions = quality,
+                                initialComposition = composition
                             )
                         )
                         transferredScaledToDiagnostics = scaled !== source
-                        if (protectedInference !== raw.result && protectedInference !== finalOutput) {
-                            protectedInference.recycle()
-                        }
+                        listOfNotNull(composedInference, protectedInference).distinct()
+                            .filter { it !== raw.result && it !== finalOutput }
+                            .forEach { if (!it.isRecycled) it.recycle() }
                     } else {
-                        if (protectedInference !== raw.result && protectedInference !== finalOutput) {
-                            protectedInference.recycle()
-                        }
+                        listOfNotNull(composedInference, protectedInference).distinct()
+                            .filter { it !== raw.result && it !== finalOutput }
+                            .forEach { if (!it.isRecycled) it.recycle() }
                         if (raw.result !== finalOutput) {
                             raw.result.recycle()
                         }
@@ -844,7 +845,7 @@ class AndroidRestorationEngine internal constructor(
                         whiteBackground = raw.whiteBackground
                     )
                 } catch (t: Throwable) {
-                    listOfNotNull(finalOutput, protectedInference, diagOriginal, diagRaw, raw.result, raw.preprocessed, raw.score, raw.colorMask, raw.colorResult)
+                    listOfNotNull(finalOutput, composedInference, protectedInference, diagOriginal, diagRaw, raw.result, raw.preprocessed, raw.score, raw.colorMask, raw.colorResult)
                         .filter { it !== source && it !== scaled }
                         .distinct()
                         .forEach { if (!it.isRecycled) it.recycle() }

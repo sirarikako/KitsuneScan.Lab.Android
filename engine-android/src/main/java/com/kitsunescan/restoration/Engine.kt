@@ -244,6 +244,14 @@ internal object Engine {
                                     blendNanos += SystemClock.elapsedRealtimeNanos() - blendStart
                                 }
                             }
+                            if (!profileDone) {
+                                val profileStart = SystemClock.elapsedRealtimeNanos()
+                                val report = entry.verifyFirstRun()
+                                trace = report
+                                providerReport = report.describe()
+                                profileDone = true
+                                profileNanos += SystemClock.elapsedRealtimeNanos() - profileStart
+                            }
                             if (mirrored) {
                                 check()
                                 val flipStart = SystemClock.elapsedRealtimeNanos()
@@ -272,14 +280,6 @@ internal object Engine {
                                     BlendMode.NATIVE -> NativeBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, reducedScores = true)
                                 }
                                 blendNanos += SystemClock.elapsedRealtimeNanos() - mergeStart
-                            }
-                            if (!profileDone) {
-                                val profileStart = SystemClock.elapsedRealtimeNanos()
-                                val report = entry.verifyFirstRun()
-                                trace = report
-                                providerReport = report.describe()
-                                profileDone = true
-                                profileNanos += SystemClock.elapsedRealtimeNanos() - profileStart
                             }
                             done++
                             if (done == 1 || done == total || done % sampleEvery == 0) sample()
@@ -345,7 +345,7 @@ internal object Engine {
         sample()
         val totalMs = SystemClock.elapsedRealtime() - started
         val log = "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n" +
-            "高斯窗口=$window 偏移=$offset | halo=$halo blend | full\n" +
+            "高斯窗口=$window 偏移=$offset | halo=$halo blend\n" +
             "Session: ${if (sessionHit) "复用" else "新建"} · 模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n" +
             "推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\n" +
             "镜像增强: ${quality.mirror.name} · 模型执行 ${done * if (mirrored) 2 else 1} 次\n" +

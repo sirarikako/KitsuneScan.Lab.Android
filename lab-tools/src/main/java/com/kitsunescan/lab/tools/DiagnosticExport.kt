@@ -21,7 +21,7 @@ class DiagnosticExport(
     private val report: String,
     private val baseOriginal: Bitmap? = null,
     private val retained: RecomposableRestoration? = null,
-    private val composition: QualityComposition = retained?.initialComposition ?: QualityComposition(),
+    private val composition: QualityComposition = retained?.initialComposition ?: diagnostics.initialComposition,
     private val recompositionMs: Long? = null
 ) {
     private val metadata = JSONObject(parameters.toString()).apply {
@@ -82,17 +82,18 @@ class DiagnosticExport(
         put("recomposition_ms", recompositionMs ?: JSONObject.NULL)
         put("threshold_mask_semantics", "float32_score_gte_threshold_at_inference_grid")
         put("final_result_semantics", "composed_at_inference_grid_then_restored_to_input_grid")
-        retained?.let {
-            put("score_storage", "float32_le_row_major_inference_grid")
-            put("mirror_enhancement", it.inferenceOptions.mirror.name)
-            val color = it.inferenceOptions.color
-            put("color_preerase", color.enabled)
-            put("color_colors", color.colors.name)
-            put("color_detection", color.method.name)
-            put("color_strength", color.strength)
-            put("color_mask_dilation", color.dilation)
-            put("color_mask_dilation_grid", "inference")
-        }
+        if (retained != null) put("score_storage", "float32_le_row_major_inference_grid")
+        val quality = diagnostics.inferenceOptions
+        put("initial_output_mode", diagnostics.initialComposition.mode.name)
+        put("initial_handwriting_threshold", diagnostics.initialComposition.handwritingThreshold.toDouble())
+        put("mirror_enhancement", quality.mirror.name)
+        val color = quality.color
+        put("color_preerase", color.enabled)
+        put("color_colors", color.colors.name)
+        put("color_detection", color.method.name)
+        put("color_strength", color.strength)
+        put("color_mask_dilation", color.dilation)
+        put("color_mask_dilation_grid", "inference")
         put("total_ms", exec.totalMs)
         put("ort_run_ms", exec.ortRunMs)
         put("peak_sampled_pss_mib", exec.peakSampledPssMiB)
@@ -136,8 +137,8 @@ class DiagnosticExport(
                     } finally { bitmap.recycle() }
                 }
                 entry("score_f32le.bin") { cache.writeScores(zip) }
-                entry("result.png") { check(output.bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
             }
+            entry("result.png") { check(output.bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
             entry("metadata.json") { zip.write(metadata.toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }
         }

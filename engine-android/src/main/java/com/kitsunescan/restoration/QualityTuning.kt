@@ -140,7 +140,14 @@ class RecomposableRestoration internal constructor(
         var result: Bitmap? = null
         try {
             val config = initialOutput.effectiveConfig
-            val restored = OutputGrid.restoreToInput(inference, config.inputWidth, config.inputHeight, config.outputInterpolation)
+            val protected = ContentProtection.apply(config.profile.contentProtection, inference)
+            val restored = try {
+                OutputGrid.restoreToInput(protected, config.inputWidth, config.inputHeight, config.outputInterpolation)
+            } catch (t: Throwable) {
+                if (protected !== inference) protected.recycle()
+                throw t
+            }
+            if (protected !== inference && protected !== restored) protected.recycle()
             result = restored
             if (cancelled()) throw CancellationException("已取消")
             return RecompositionOutput(initialOutput.copy(bitmap = restored), composition, SystemClock.elapsedRealtime() - started)

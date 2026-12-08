@@ -55,7 +55,12 @@ class MainActivity : Activity() {
     private var centerX = 0.5f
     private var centerY = 0.5f
     private lateinit var clearButton: Button
+    private var draggingThreshold = false
+    private val previewGeneration = java.util.concurrent.atomic.AtomicLong()
+    private var previewRunning = false
+    private var transientPreview: Pair<Bitmap, Bitmap>? = null
     private val adjustment = Runnable { applyComposition() }
+    private val dragAdjustment = Runnable { requestDragPreview() }
     private lateinit var status: TextView
     private lateinit var originalView: ImageView
     private lateinit var resultView: ImageView
@@ -96,12 +101,18 @@ class MainActivity : Activity() {
 
     private fun clearRunArtifacts() {
         threshold.removeCallbacks(adjustment)
+        threshold.removeCallbacks(dragAdjustment)
+        previewGeneration.incrementAndGet()
+        draggingThreshold = false
         originalView.setImageDrawable(null)
         resultView.setImageDrawable(null)
         comparisonLeft.setImageDrawable(null)
         comparisonRight.setImageDrawable(null)
+        val initialBitmap = retained?.initialOutput?.bitmap
         retained?.close()
         retained = null
+        transientPreview?.let { it.first.recycle(); it.second.recycle() }
+        transientPreview = null
         composedPreview?.recycle()
         maskPreview?.recycle()
         composedPreview = null
@@ -115,7 +126,9 @@ class MainActivity : Activity() {
         diagnosticExport = null
         currentBaseBitmap = null
         prevDiag?.dispose()
-        if (prevOut != null && !prevOut.bitmap.isRecycled) prevOut.bitmap.recycle()
+        listOfNotNull(prevOut?.bitmap, initialBitmap).distinct().forEach {
+            if (!it.isRecycled) it.recycle()
+        }
         if (prevBase != null && !prevBase.isRecycled) prevBase.recycle()
     }
 
@@ -288,12 +301,28 @@ class MainActivity : Activity() {
                     threshold.removeCallbacks(adjustment)
                     saveButton.isEnabled = false
                     exportButton.isEnabled = false
-                    threshold.postDelayed(adjustment, 180)
+                    if (draggingThreshold) {
+                        previewGeneration.incrementAndGet()
+                        threshold.removeCallbacks(dragAdjustment)
+                        threshold.postDelayed(dragAdjustment, 70)
+                    } else {
+                        // Keyboard/accessibility changes have no touch-stop callback.
+                        threshold.postDelayed(adjustment, 180)
+                    }
                 }
             }
-            override fun onStartTrackingTouch(bar: SeekBar?) {}
-            override fun onStopTrackingTouch(bar: SeekBar?) {
+            override fun onStartTrackingTouch(bar: SeekBar?) {
+                if (busy || retained == null) return
+                draggingThreshold = true
                 threshold.removeCallbacks(adjustment)
+                controls(false)
+                status.text = "阈值预览（松手后生成完整结果）"
+            }
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                draggingThreshold = false
+                threshold.removeCallbacks(adjustment)
+                threshold.removeCallbacks(dragAdjustment)
+                previewGeneration.incrementAndGet()
                 if (!busy) applyComposition()
             }
         })
@@ -309,22 +338,24 @@ class MainActivity : Activity() {
     }
 
     private fun controls(value: Boolean) {
-        busy = value; modelButton.isEnabled = !value; encryptedButton.isEnabled = !value; imageButton.isEnabled = !value
-        runButton.isEnabled = !value && model != null && image != null
+        busy = value
+        val available = !value && !draggingThreshold
+        modelButton.isEnabled = available; encryptedButton.isEnabled = available; imageButton.isEnabled = available
+        runButton.isEnabled = available && model != null && image != null
         repeatButton.isEnabled = runButton.isEnabled
         val pending = retained != null && mode.selectedItemPosition >= 0 && selectedComposition() != composition
-        cancelButton.isEnabled = value; saveButton.isEnabled = !value && !pending && output != null; probeButton.isEnabled = !value
-        exportButton.isEnabled = !value && !pending && diagnosticExport != null
-        if (!value && pending && !destroyed) {
+        cancelButton.isEnabled = value; saveButton.isEnabled = available && !pending && output != null; probeButton.isEnabled = available
+        exportButton.isEnabled = available && !pending && diagnosticExport != null
+        if (available && pending && !destroyed) {
             threshold.removeCallbacks(adjustment)
             threshold.post(adjustment)
         }
-        val editable = !value && retained == null
+        val editable = available && retained == null
         listOf(tile, edge, scale, interpolation, scaleWindow, window, offset, threads, backend, strict, blend, samples, reuseSession, mirror, colorEnabled).forEach { it.isEnabled = editable }
         listOf(colorColors, colorMethod, colorStrength, colorDilation).forEach { it.isEnabled = editable && colorEnabled.isChecked }
-        releaseSession.isEnabled = !value
-        clearButton.isEnabled = !value && (retained != null || currentBaseBitmap != null)
-        mode.isEnabled = !value
+        releaseSession.isEnabled = available
+        clearButton.isEnabled = available && (retained != null || currentBaseBitmap != null)
+        mode.isEnabled = available
         compare.isEnabled = !value
         refreshThreshold()
     }
@@ -343,10 +374,10 @@ class MainActivity : Activity() {
     private fun refreshComparison() {
         val diag = diagnostics
         val pair = when (compare.selectedItemPosition) {
-            1 -> diag?.modelInput to composedPreview
-            2 -> diag?.inferenceRaw to composedPreview
+            1 -> diag?.modelInput to (transientPreview?.first ?: composedPreview)
+            2 -> diag?.inferenceRaw to (transientPreview?.first ?: composedPreview)
             3 -> diag?.inferenceOriginal to diag?.colorResult
-            4 -> diag?.score to maskPreview
+            4 -> diag?.score to (transientPreview?.second ?: maskPreview)
             5 -> diag?.colorMask to diag?.colorResult
             else -> diag?.modelInput to diag?.inferenceRaw
         }
@@ -373,18 +404,62 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition): Pair<Bitmap, Bitmap> {
-        val composed = cache.copyPreviewImage(QualityImage.COMPOSED, policy, maxEdge = 1600, cancelled = { cancelled.get() })
+    private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
+        maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Pair<Bitmap, Bitmap> {
+        val composed = cache.copyPreviewImage(QualityImage.COMPOSED, policy, maxEdge = maxEdge, cancelled = stop)
         try {
-            return composed to cache.copyPreviewImage(QualityImage.THRESHOLD_MASK, policy, maxEdge = 1600, cancelled = { cancelled.get() })
+            return composed to cache.copyPreviewImage(QualityImage.THRESHOLD_MASK, policy, maxEdge = maxEdge, cancelled = stop)
         } catch (t: Throwable) { composed.recycle(); throw t }
+    }
+
+    private fun requestDragPreview() {
+        val cache = retained ?: return
+        if (!draggingThreshold || busy || destroyed || previewRunning) return
+        val ticket = previewGeneration.get()
+        val policy = selectedComposition()
+        previewRunning = true
+        executor.execute {
+            val images = try {
+                makePreview(cache, policy, maxEdge = 1200, stop = { previewGeneration.get() != ticket })
+            } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+            runOnUiThread {
+                previewRunning = false
+                if (!destroyed && draggingThreshold && !busy && retained === cache && previewGeneration.get() == ticket) {
+                    if (images != null) {
+                        val old = transientPreview
+                        transientPreview = images
+                        resultView.setImageBitmap(images.first)
+                        refreshComparison()
+                        old?.let { it.first.recycle(); it.second.recycle() }
+                    }
+                } else {
+                    images?.let { it.first.recycle(); it.second.recycle() }
+                    if (!destroyed && draggingThreshold && !busy && retained != null) {
+                        threshold.removeCallbacks(dragAdjustment)
+                        threshold.post(dragAdjustment)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearDragPreview() {
+        previewGeneration.incrementAndGet()
+        threshold.removeCallbacks(dragAdjustment)
+        val old = transientPreview
+        transientPreview = null
+        resultView.setImageBitmap(output?.bitmap)
+        refreshComparison()
+        old?.let { it.first.recycle(); it.second.recycle() }
     }
 
     private fun applyComposition() {
         val cache = retained ?: return
-        if (busy || destroyed) return
+        if (busy || destroyed || draggingThreshold) return
+        threshold.removeCallbacks(adjustment)
+        clearDragPreview()
         val policy = selectedComposition()
-        if (policy == composition) { controls(false); return }
+        if (policy == composition) { status.text = lastReport; controls(false); return }
         cancelled.set(false)
         controls(true)
         status.text = "重新合成（不调用模型）…"
@@ -415,7 +490,8 @@ class MainActivity : Activity() {
                     diagnosticExport = export
                     resultView.setImageBitmap(out.bitmap)
                     refreshComparison()
-                    old?.bitmap?.recycle(); oldComposed?.recycle(); oldMask?.recycle()
+                    old?.bitmap?.takeIf { it !== cache.initialOutput.bitmap }?.recycle()
+                    oldComposed?.recycle(); oldMask?.recycle()
                     lastReport = report; status.text = report; controls(false)
                 }
                 result = null
@@ -781,7 +857,9 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         destroyed = true
         cancelled.set(true)
+        previewGeneration.incrementAndGet()
         threshold.removeCallbacks(adjustment)
+        threshold.removeCallbacks(dragAdjustment)
         // Clear on the UI thread after queued worker tasks have finished using the bitmaps.
         executor.execute {
             runCatching { restorationEngine.close() }
