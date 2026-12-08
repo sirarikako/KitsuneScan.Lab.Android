@@ -182,16 +182,60 @@ class RestorationContractTest {
                     val score = a.copyInferenceImage(QualityImage.SCORE)
                     try { assertEquals(source.width,score.width); assertEquals(source.height,score.height) }
                     finally { score.recycle() }
-                    val b = engine.restoreRecomposable(model, source, profile, runtime, opts.copy(blendMode = BlendMode.BULK))
-                    try {
-                        assertTrue(a.initialOutput.bitmap.sameAs(b.initialOutput.bitmap))
-                        val x = java.io.ByteArrayOutputStream().also { a.writeScores(it) }.toByteArray()
-                        val y = java.io.ByteArrayOutputStream().also { b.writeScores(it) }.toByteArray()
-                        assertArrayEquals(x,y)
-                    } finally { b.close(); b.initialOutput.bitmap.recycle() }
+                    for (mode in listOf(BlendMode.BULK, BlendMode.CLASSIC)) {
+                        val b = engine.restoreRecomposable(model, source, profile, runtime, opts.copy(blendMode = mode))
+                        try {
+                            assertTrue(a.initialOutput.bitmap.sameAs(b.initialOutput.bitmap))
+                            val x = java.io.ByteArrayOutputStream().also { a.writeScores(it) }.toByteArray()
+                            val y = java.io.ByteArrayOutputStream().also { b.writeScores(it) }.toByteArray()
+                            assertArrayEquals(x,y)
+                        } finally { b.close(); b.initialOutput.bitmap.recycle() }
+                    }
                 } finally { a.close(); a.initialOutput.bitmap.recycle() }
             }
         } finally { source.recycle(); model.file.delete() }
+    }
+
+    @Test
+    fun oneShotMaskedMatchesSnapshotAndColorDoesNotMutateSource() {
+        val model = copyAssetModel("strnet2-256.onnx", "quality-one-shot.onnx")
+        val source = Bitmap.createBitmap(73, 61, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.WHITE)
+            for (y in 10 until 45) {
+                setPixel(10,y,android.graphics.Color.RED)
+                setPixel(30,y,android.graphics.Color.BLACK)
+            }
+        }
+        val original = checkNotNull(source.copy(Bitmap.Config.ARGB_8888,false))
+        val policy = QualityComposition(AiOutputMode.MASKED, 0.35f)
+        val options = ExperimentalRestorationOptions(
+            quality = QualityInferenceOptions(color = ColorPreeraseOptions(enabled = true, method = InkDetection.RGB)),
+            composition = policy
+        )
+        try {
+            AndroidRestorationEngine().use { engine ->
+                val profile = ProcessingProfile.experimental(scale = 1.5)
+                val runtime = RuntimeConfig(threads = 2)
+                var diag: RestorationDiagnostics? = null
+                val one = engine.restore(model,source,profile,runtime,options,onDiagnostics = { diag = it })
+                val snapshot = engine.restoreRecomposable(model,source,profile,runtime,options)
+                try {
+                    assertTrue(one.bitmap.sameAs(snapshot.initialOutput.bitmap))
+                    assertTrue(original.sameAs(source))
+                    assertEquals(options.quality,diag!!.inferenceOptions)
+                    assertEquals(policy,diag!!.initialComposition)
+                    assertTrue(one.execution.diagnosticSummary.contains("初始合成模式: MASKED"))
+                    assertTrue(one.execution.diagnosticSummary.contains("彩笔预擦除: true"))
+                    val next = snapshot.recompose(QualityComposition(AiOutputMode.FULL)).output
+                    try {
+                        assertFalse(snapshot.initialOutput.bitmap.isRecycled)
+                        assertTrue(original.sameAs(source))
+                    } finally { next.bitmap.recycle() }
+                } finally {
+                    diag?.dispose(); one.bitmap.recycle(); snapshot.close(); snapshot.initialOutput.bitmap.recycle()
+                }
+            }
+        } finally { original.recycle(); source.recycle(); model.file.delete() }
     }
 
     @Test

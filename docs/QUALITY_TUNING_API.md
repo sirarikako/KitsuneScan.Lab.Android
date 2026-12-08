@@ -76,12 +76,12 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 
 ### 内存与性能
 
-1200 万像素：二值 ByteArray 12 MB、ARGB IntArray 48 MB、Float32 分数 48 MB，快照数组约 108 MB（十进制，约 103 MiB）。另有原图、输出、Lab 诊断 Bitmap、重合成临时位图、滑动融合带、ORT 和 Native 内存；不能把 108 MB 当作总峰值。仅按需启用快照；Lab 彩笔检测使用逐行 Java 数组，LOCAL 使用 OpenCV Float32 背景，及时释放临时 Mat。预览最长边 1600，实际保存和 ZIP 合成始终用全分辨率。8-bit 分数量化会引入最大约 0.5/255（0.00196）的绝对误差，阈值附近可能错误选择像素，本次不采用量化缓存。Float32 实际消耗及低内存安全性需真机测试；遇到内存不足应降低基础长边/倍率。镜像模型执行次数为分块数×2，实际耗时和收益待测。模型运行次数及 ORT 时间表示最终成功执行路径，自动回退前失败尝试单独按现有 fallback reason 记录。PSS 是离散采样而非连续峰值。
+1200 万像素：二值 ByteArray 12 MB、ARGB IntArray 48 MB、Float32 分数 48 MB，快照数组约 108 MB（十进制，约 103 MiB）。另有原图、输出、Lab 诊断 Bitmap、重合成临时位图、滑动融合带、ORT 和 Native 内存；不能把 108 MB 当作总峰值。仅按需启用快照；Lab 彩笔检测使用逐行 Java 数组，LOCAL 使用 OpenCV Float32 背景，及时释放临时 Mat；HSV/Lab 按 64 行分条转换，避免全图色彩转换与全图 float32 背景同时分配。对比视图静态预览最长边 1600、拖动动态预览 1200，避免全尺寸对比位图上传 GPU；实际保存和 ZIP 合成始终用全分辨率。8-bit 分数量化会引入最大约 0.5/255（0.00196）的绝对误差，阈值附近可能错误选择像素，本次不采用量化缓存。Float32 实际消耗及低内存安全性需真机测试；遇到内存不足应降低基础长边/倍率。镜像模型执行次数为分块数×2，实际耗时和收益待测。模型运行次数及 ORT 时间表示最终成功执行路径，自动回退前失败尝试单独按现有 fallback reason 记录。PSS 是离散采样而非连续峰值。
 
 ## Lab 操作与 ZIP
 
 1. 选模型、图像，调整推理参数；默认 FULL、镜像关闭、彩笔关闭。
-2. 开始处理，最后一轮保留快照。完成后 FULL/MASKED 与阈值可直接调整，滑条短延迟合并请求或松手更新，合成期间禁用保存与参数操作。清理结果后才允许改变推理配置。
+2. 开始处理，最后一轮保留快照。完成后 FULL/MASKED 与阈值可直接调整，拖动期间只运行最长边 1200 的可取消、序号校验预览，不阻断滑条；松手/切模式或键盘调整稳定后才全尺寸合成，未提交及合成期间禁止保存/导出。清理结果后才允许改变推理配置。
 3. 默认对比二值模型输入/AI 原始结果。可切换二值/当前合成、原始 AI/当前合成、彩色原图/彩笔预擦除、分数/阈值掩膜、彩笔掩膜/预擦除。左右共享缩放与平移；合成/掩膜交互预览为最近中心采样，细节验收用完整 ZIP。
 4. 保存 PNG 是本次合成的输入尺寸结果；导出 ZIP 不重新推理。现有 original.png、model_input.png、ai_raw.png、score.png、base_original.png（>1×）、metadata.json、run_log.txt 语义保持。增加 color_result.png/color_mask.png（开启时），ai_threshold_mask.png、composed_inference.png、result.png（输入尺寸）、score_f32le.bin。metadata 记录原始推理参数、当前合成策略、缓存合成耗时及网格。ZIP 含私人原始图，用户显式本地导出，不自动上传。
 
@@ -102,3 +102,7 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 | H | 低分辨率与 1200 万上限附近，比较 Float32 内存；离线用 8-bit 重建分数与 Float32 阈值掩膜差异 |
 
 固定相同输入、模型 SHA、后端及倍率，观察黑笔/铅笔/彩笔残留、印刷文字/数学符号/几何线条/表格/彩印误擦、淡笔及偏色纸、重叠区域、连续处理稳定性。先 CPU/合成回归，再 S25 HTP 私有候选 APK 真机；GPU/NPU、真实模型质量、12MP 内存压力与连续实测未执行，不标记为通过。保存真实验收证据后按规范冻结。主 App 后续仅在正式化后接入新的画质配置与快照所有权、页面状态失效、后台重合成和对比 UI；不重复维护算法。
+
+### Review 补强
+
+初始输出位图在 Lab 快照关闭前保留；当前结果与初始位图按身份判重释放。诊断对象始终携带实际推理参数及初始合成策略，一次性 restore 的 ZIP 同样写入真实参数和 result.png，但不虚构 Float32 文件。日志区分初始与后续合成；首个正向模型执行后验证 provider（镜像额外执行不计入首次 profiling）。两种合成模式及缓存合成都经过 ContentProtection 边界（当前仅 NONE）。新增 Windows 检测规则的完整掩膜哈希对照、取消和源图不变性、一次性 MASKED、CLASSIC 镜像与 R8 彩笔路径测试；黄金哈希由 Python OpenCV 4.13 按 Windows 检测规则计算，Android 4.12 实际一致性由 CI 检查。真实图像峰值 PSS、prepMs、颜色误擦及交互仍需真机验收。

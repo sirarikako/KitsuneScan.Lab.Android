@@ -21,12 +21,15 @@ object R8SmokeHarness {
             check(out.execution.actualBackend == Backend.CPU)
             check(out.execution.fallbackOccurred)
             check(out.execution.actualProviders.containsKey("CPUExecutionProvider"))
-            val retained = engine.restoreRecomposable(
-                model, source, ProcessingProfile.experimental(scale = scale),
+            val colorSource = checkNotNull(source.copy(Bitmap.Config.ARGB_8888, true))
+            colorSource.setPixel(5, 5, android.graphics.Color.RED)
+            val retained = try { engine.restoreRecomposable(
+                model, colorSource, ProcessingProfile.experimental(scale = scale),
                 RuntimeConfig(threads = 2), ExperimentalRestorationOptions(
-                    quality = QualityInferenceOptions(MirrorEnhancement.HORIZONTAL_FLIP)
+                    quality = QualityInferenceOptions(MirrorEnhancement.HORIZONTAL_FLIP,
+                        ColorPreeraseOptions(enabled = true, method = InkDetection.HSV))
                 )
-            )
+            ) } finally { colorSource.recycle() }
             try {
                 engine.releaseSession()
                 val adjusted = retained.recompose(QualityComposition(AiOutputMode.MASKED, 0.5f)).output

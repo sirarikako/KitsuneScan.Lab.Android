@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private var retained: RecomposableRestoration? = null
     private var composition = QualityComposition()
     private var runParameters: org.json.JSONObject? = null
+    private var comparisonPreviews: Map<String, Bitmap> = emptyMap()
     private var composedPreview: Bitmap? = null
     private var maskPreview: Bitmap? = null
     private var destroyed = false
@@ -113,6 +114,8 @@ class MainActivity : Activity() {
         retained = null
         transientPreview?.let { it.first.recycle(); it.second.recycle() }
         transientPreview = null
+        comparisonPreviews.values.forEach { it.recycle() }
+        comparisonPreviews = emptyMap()
         composedPreview?.recycle()
         maskPreview?.recycle()
         composedPreview = null
@@ -372,14 +375,14 @@ class MainActivity : Activity() {
     }
 
     private fun refreshComparison() {
-        val diag = diagnostics
+        val images = comparisonPreviews
         val pair = when (compare.selectedItemPosition) {
-            1 -> diag?.modelInput to (transientPreview?.first ?: composedPreview)
-            2 -> diag?.inferenceRaw to (transientPreview?.first ?: composedPreview)
-            3 -> diag?.inferenceOriginal to diag?.colorResult
-            4 -> diag?.score to (transientPreview?.second ?: maskPreview)
-            5 -> diag?.colorMask to diag?.colorResult
-            else -> diag?.modelInput to diag?.inferenceRaw
+            1 -> images["input"] to (transientPreview?.first ?: composedPreview)
+            2 -> images["raw"] to (transientPreview?.first ?: composedPreview)
+            3 -> images["original"] to images["color"]
+            4 -> images["score"] to (transientPreview?.second ?: maskPreview)
+            5 -> images["colorMask"] to images["color"]
+            else -> images["input"] to images["raw"]
         }
         comparisonLeft.setImageBitmap(pair.first)
         comparisonRight.setImageBitmap(pair.second)
@@ -401,6 +404,27 @@ class MainActivity : Activity() {
             val top = if (displayedH <= view.height) (view.height-displayedH)/2f
                 else (view.height/2f-centerY*displayedH).coerceIn(view.height-displayedH,0f)
             view.imageMatrix = android.graphics.Matrix().apply { setScale(factor,factor); postTranslate(left,top) }
+        }
+    }
+
+    private fun makeComparisonPreviews(diag: RestorationDiagnostics): Map<String, Bitmap> {
+        val result = mutableMapOf<String, Bitmap>()
+        try {
+            for ((name, source) in listOf("input" to diag.modelInput, "raw" to diag.inferenceRaw,
+                "original" to diag.inferenceOriginal, "score" to diag.score, "color" to diag.colorResult,
+                "colorMask" to diag.colorMask)) {
+                if (source == null) continue
+                if (cancelled.get()) throw CancellationException()
+                val ratio = min(1.0, 1600.0 / max(source.width, source.height))
+                val w = max(1, (source.width * ratio).roundToInt())
+                val h = max(1, (source.height * ratio).roundToInt())
+                val preview = Bitmap.createScaledBitmap(source, w, h, false)
+                result[name] = if (preview === source) checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false)) else preview
+            }
+            return result
+        } catch (t: Throwable) {
+            result.values.forEach { it.recycle() }
+            throw t
         }
     }
 
@@ -793,9 +817,12 @@ class MainActivity : Activity() {
                         }
                         val retainedResult = checkNotNull(cache)
                         var preview: Pair<Bitmap, Bitmap>? = null
+                        var staticPreviews: Map<String, Bitmap> = emptyMap()
                         try {
                             val images = makePreview(retainedResult, policy)
                             preview = images
+                            val comparisons = makeComparisonPreviews(diag)
+                            staticPreviews = comparisons
                             val snapshot = DiagnosticExport(
                                 output = out, diagnostics = diag, parameters = parameters, report = report,
                                 baseOriginal = if (factor > 1.0) flattened else null,
@@ -805,9 +832,11 @@ class MainActivity : Activity() {
                                 if (destroyed) {
                                     retainedResult.close(); diag.dispose(); out.bitmap.recycle()
                                     images.first.recycle(); images.second.recycle()
+                                    comparisons.values.forEach { it.recycle() }
                                     return@runOnUiThread
                                 }
                                 retained = retainedResult
+                                comparisonPreviews = comparisons
                                 composition = policy
                                 runParameters = parameters
                                 composedPreview = images.first
@@ -824,6 +853,7 @@ class MainActivity : Activity() {
                         } catch (t: Throwable) {
                             retainedResult.close(); diag.dispose(); out.bitmap.recycle()
                             preview?.first?.recycle(); preview?.second?.recycle()
+                            staticPreviews.values.forEach { it.recycle() }
                             throw t
                         }
                     }

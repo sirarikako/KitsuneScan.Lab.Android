@@ -37,14 +37,14 @@ internal object ColorPreerase {
         try {
             val rgb = mat()
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
-            val hsv = mat()
-            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
             val w = rgb.cols()
             val h = rgb.rows()
             val n = w * h
-            val lab = if (options.method in listOf(InkDetection.LAB, InkDetection.COMBINED)) {
-                mat().also { Imgproc.cvtColor(rgb, it, Imgproc.COLOR_RGB2Lab) }
-            } else null
+            // Compute color-space conversions in bounded strips, after local background construction.
+            // No full-page HSV/Lab Mats coexist with the 32F local background.
+            val hsv = mat()
+            val lab = if (options.method in listOf(InkDetection.LAB, InkDetection.COMBINED)) mat() else null
+            val stripHeight = 64
             fun round(v: Double) = Math.rint(v).toInt()
             val spread = round(7.0 * options.strength / 100)
             val satMin = round(145.0 - options.strength)
@@ -99,7 +99,15 @@ internal object ColorPreerase {
                 } else null
                 for (y in 0 until h) {
                     checkCancelled()
-                    rgb.get(y,0,rgbRow); hsv.get(y,0,hsvRow); lab?.get(y,0,labRow)
+                    val stripRow = y % stripHeight
+                    if (stripRow == 0) {
+                        val strip = rgb.submat(y, min(h, y + stripHeight), 0, w)
+                        try {
+                            Imgproc.cvtColor(strip, hsv, Imgproc.COLOR_RGB2HSV)
+                            lab?.let { Imgproc.cvtColor(strip, it, Imgproc.COLOR_RGB2Lab) }
+                        } finally { strip.release() }
+                    }
+                    rgb.get(y,0,rgbRow); hsv.get(stripRow,0,hsvRow); lab?.get(stripRow,0,labRow)
                     mask.get(y,0,maskRow); background?.get(y,0,bgRow)
                     for (x in 0 until w) {
                         val j = x * 3
@@ -125,6 +133,7 @@ internal object ColorPreerase {
                     mask.put(y,0,maskRow)
                 }
                 background?.release()
+                hsv.release(); lab?.release()
             }
             hsv.release(); lab?.release()
             if (options.dilation > 0) {
