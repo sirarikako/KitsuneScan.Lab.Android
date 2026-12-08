@@ -80,9 +80,18 @@ class DiagnosticExport(
         put("handwriting_threshold", composition.handwritingThreshold.toDouble())
         put("recomposed_without_inference", recompositionMs != null)
         put("recomposition_ms", recompositionMs ?: JSONObject.NULL)
-        put("threshold_mask_semantics", "float32_score_gte_threshold_at_inference_grid")
+        // result.png is always exported, including one-shot restore.
         put("final_result_semantics", "composed_at_inference_grid_then_restored_to_input_grid")
-        if (retained != null) put("score_storage", "float32_le_row_major_inference_grid")
+        if (retained != null) {
+            put("threshold_mask_semantics", "float32_score_gte_threshold_at_inference_grid")
+            put("composed_inference_semantics", "composed_at_inference_grid_before_output_grid")
+            put("score_storage", "float32_le_row_major_inference_grid")
+        } else {
+            // Caller parameters must not advertise files absent from this export.
+            remove("threshold_mask_semantics")
+            remove("composed_inference_semantics")
+            remove("score_storage")
+        }
         val quality = diagnostics.inferenceOptions
         put("initial_output_mode", diagnostics.initialComposition.mode.name)
         put("initial_handwriting_threshold", diagnostics.initialComposition.handwritingThreshold.toDouble())

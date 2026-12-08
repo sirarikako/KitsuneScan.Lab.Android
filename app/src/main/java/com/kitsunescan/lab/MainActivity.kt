@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var comparisonLabel: TextView
     private lateinit var comparisonLeft: ImageView
     private lateinit var comparisonRight: ImageView
+    private lateinit var comparisonZoomBar: SeekBar
     private var zoom = 1f
     private var centerX = 0.5f
     private var centerY = 0.5f
@@ -109,6 +110,11 @@ class MainActivity : Activity() {
         resultView.setImageDrawable(null)
         comparisonLeft.setImageDrawable(null)
         comparisonRight.setImageDrawable(null)
+        zoom = 1f
+        centerX = 0.5f
+        centerY = 0.5f
+        comparisonZoomBar.progress = 0
+        comparisonLabel.text = ""
         val initialBitmap = retained?.initialOutput?.bitmap
         retained?.close()
         retained = null
@@ -240,7 +246,7 @@ class MainActivity : Activity() {
         comparisonLeft = compareView()
         comparisonRight = compareView()
         val zoomLabel = text("同步缩放：1×；拖动任一对比图同步平移")
-        SeekBar(this).apply {
+        comparisonZoomBar = SeekBar(this).apply {
             max = 6; progress = 0; layout.addView(this)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
@@ -270,8 +276,8 @@ class MainActivity : Activity() {
                         val dh = drawable.intrinsicHeight.toFloat()
                         val factor = min(view.width / dw, view.height / dh) * zoom
                         if (factor > 0f) {
-                            centerX = (centerX - (event.x-lastX)/(dw*factor)).coerceIn(0f,1f)
-                            centerY = (centerY - (event.y-lastY)/(dh*factor)).coerceIn(0f,1f)
+                            centerX = ComparisonPan.clampCenter(centerX - (event.x-lastX)/(dw*factor), view.width.toFloat(), dw*factor)
+                            centerY = ComparisonPan.clampCenter(centerY - (event.y-lastY)/(dh*factor), view.height.toFloat(), dh*factor)
                             updateComparisonMatrices()
                         }
                         lastX = event.x; lastY = event.y
@@ -387,11 +393,27 @@ class MainActivity : Activity() {
         comparisonLeft.setImageBitmap(pair.first)
         comparisonRight.setImageBitmap(pair.second)
         updateComparisonMatrices()
-        comparisonLabel.text = if (pair.first == null || pair.second == null) "当前对比图未生成（彩笔功能需开启）" else compare.selectedItem.toString()
+        comparisonLabel.text = when {
+            images.isEmpty() -> ""
+            pair.first == null || pair.second == null -> "当前对比图未生成（彩笔功能需开启）"
+            else -> compare.selectedItem.toString()
+        }
     }
 
     private fun updateComparisonMatrices() {
-        for (view in listOf(comparisonLeft, comparisonRight)) {
+        val views = listOf(comparisonLeft, comparisonRight)
+        // Clamp shared state to the intersection of both visible image ranges,
+        // including when zoom, layout or the selected comparison changes.
+        for (view in views) {
+            val drawable = view.drawable ?: continue
+            val dw = drawable.intrinsicWidth.toFloat()
+            val dh = drawable.intrinsicHeight.toFloat()
+            if (view.width <= 0 || view.height <= 0 || dw <= 0 || dh <= 0) continue
+            val factor = min(view.width / dw, view.height / dh) * zoom
+            centerX = ComparisonPan.clampCenter(centerX, view.width.toFloat(), dw*factor)
+            centerY = ComparisonPan.clampCenter(centerY, view.height.toFloat(), dh*factor)
+        }
+        for (view in views) {
             val drawable = view.drawable ?: continue
             val dw = drawable.intrinsicWidth.toFloat()
             val dh = drawable.intrinsicHeight.toFloat()
@@ -859,7 +881,12 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (e: Exception) {
-                runCatching { restorationEngine.releaseSession() }
+                // Validation / cooperative cancellation before or after inference does not
+                // invalidate a verified session. SessionCache itself discards any session
+                // whose active execution fails, including cancellation inside its block.
+                if (e !is IllegalArgumentException && e !is CancellationException) {
+                    runCatching { restorationEngine.releaseSession() }
+                }
                 val details = "处理结束: ${e.message}" + if (chosen == Backend.GPU || chosen == Backend.NPU) "\n" + BackendDiagnostics.nativeLogs(since) else ""
                 val report = partialReport(details)
                 runOnUiThread {

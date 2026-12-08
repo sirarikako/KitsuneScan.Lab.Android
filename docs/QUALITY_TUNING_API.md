@@ -106,3 +106,5 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 ### Review 补强
 
 初始输出位图在 Lab 快照关闭前保留；当前结果与初始位图按身份判重释放。诊断对象始终携带实际推理参数及初始合成策略，一次性 restore 的 ZIP 同样写入真实参数和 result.png，但不虚构 Float32 文件。日志区分初始与后续合成；首个正向模型执行后验证 provider（镜像额外执行不计入首次 profiling）。两种合成模式及缓存合成都经过 ContentProtection 边界（当前仅 NONE）。新增 Windows 检测规则的完整掩膜哈希对照、取消和源图不变性、一次性 MASKED、CLASSIC 镜像与 R8 彩笔路径测试；黄金哈希由 Python OpenCV 4.13 按 Windows 检测规则计算，Android 4.12 实际一致性由 CI 检查。真实图像峰值 PSS、prepMs、颜色误擦及交互仍需真机验收。
+
+补充：ZIP 的阈值掩膜、推理网格合成及 Float32 存储语义仅在快照导出时存在；`result.png` 始终导出，因此保留 final_result_semantics。对比平移中心限制为实际可视范围，清理时复位倍率和中心。Lab 对参数拒绝与用户取消不再额外释放 Session；引擎内部执行失败（含在 Session block 内取消）仍按原有规则清理缓存，预处理拒绝/取消可保留已验证 Session，空闲及显式释放规则不变。

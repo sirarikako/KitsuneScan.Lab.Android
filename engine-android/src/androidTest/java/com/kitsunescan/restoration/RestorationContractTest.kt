@@ -239,6 +239,35 @@ class RestorationContractTest {
     }
 
     @Test
+    fun preInferenceRejectionAndCancellationKeepVerifiedSession() {
+        val source = decodeSource("256-source.png")
+        val red = Bitmap.createBitmap(73,61,Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.RED)
+        }
+        val model = copyAssetModel("strnet2-256.onnx", "quality-preflight-session.onnx")
+        try {
+            AndroidRestorationEngine(idleTimeoutMs = 120_000).use { engine ->
+                val profile = ProcessingProfile.experimental()
+                val runtime = RuntimeConfig(threads = 2)
+                engine.restore(model, source, profile, runtime).bitmap.recycle()
+                assertTrue(engine.hasCachedSession())
+                assertThrows(IllegalArgumentException::class.java) {
+                    engine.restore(model, red, profile, runtime, ExperimentalRestorationOptions(
+                        quality = QualityInferenceOptions(color = ColorPreeraseOptions(enabled = true, method = InkDetection.HSV))
+                    ))
+                }
+                assertTrue(engine.hasCachedSession())
+                assertThrows(CancellationException::class.java) {
+                    engine.restore(model, source, profile, runtime, cancelled = { true })
+                }
+                assertTrue(engine.hasCachedSession())
+                val warm = engine.restore(model, source, profile, runtime)
+                try { assertTrue(warm.execution.sessionHit) } finally { warm.bitmap.recycle() }
+            }
+        } finally { red.recycle(); source.recycle(); model.file.delete() }
+    }
+
+    @Test
     fun lifecycleIdleReleaseCancellationAndReentrancyGuards() {
         val source = decodeSource("256-source.png")
         val model = copyAssetModel("strnet2-256.onnx", "contract-lifecycle.onnx")
