@@ -96,6 +96,105 @@ class RestorationContractTest {
     }
 
     @Test
+    fun recompositionMatchesFloatReferenceAndSurvivesSessionAndEngineClose() {
+        val source = decodeSource("256-source.png")
+        val model = copyAssetModel("strnet2-256.onnx", "quality-recompose.onnx")
+        val runtime = RuntimeConfig(threads = 2)
+        try {
+            for (scale in ProcessingProfile.SUPPORTED_SCALES) {
+                val profile = ProcessingProfile.experimental(scale = scale)
+                val engine = AndroidRestorationEngine()
+                var diag: RestorationDiagnostics? = null
+                val baseline = engine.restore(model, source, profile, runtime)
+                val cache = engine.restoreRecomposable(model, source, profile, runtime,
+                    onDiagnostics = { diag = it })
+                val diagnostics = checkNotNull(diag)
+                try {
+                    assertTrue(baseline.bitmap.sameAs(cache.initialOutput.bitmap))
+                    assertArrayEquals(baseline.binaryReference!!.openStream().use { it.readBytes() },
+                        cache.initialOutput.binaryReference!!.openStream().use { it.readBytes() })
+                    assertEquals(baseline.whiteBackground, cache.initialOutput.whiteBackground)
+                    assertEquals(cache.initialOutput.execution.tileCount, cache.initialOutput.execution.modelRunCount)
+                    engine.releaseSession()
+                    assertFalse(engine.hasCachedSession())
+                    engine.close()
+                    // Independent float-reference implementation; compare each pixel on inference grid.
+                    val bytes = java.io.ByteArrayOutputStream().also { cache.writeScores(it) }.toByteArray()
+                    val scores = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                    val w = diagnostics.modelInput.width
+                    val h = diagnostics.modelInput.height
+                    assertEquals(w*h, scores.remaining())
+                    for (threshold in listOf(0f, 0.2f, 0.5f, 0.8f, 1f)) {
+                        val policy = QualityComposition(AiOutputMode.MASKED, threshold)
+                        val composed = cache.copyInferenceImage(QualityImage.COMPOSED, policy)
+                        val mask = cache.copyInferenceImage(QualityImage.THRESHOLD_MASK, policy)
+                        val output = cache.recompose(policy).output
+                        val expected = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+                        try {
+                            val bin = IntArray(w*h); val raw = IntArray(w*h); val actual = IntArray(w*h)
+                            val actualMask = IntArray(w*h)
+                            diagnostics.modelInput.getPixels(bin,0,w,0,0,w,h)
+                            diagnostics.inferenceRaw.getPixels(raw,0,w,0,0,w,h)
+                            composed.getPixels(actual,0,w,0,0,w,h)
+                            mask.getPixels(actualMask,0,w,0,0,w,h)
+                            for (i in bin.indices) {
+                                val selected = scores.get(i) >= threshold
+                                assertEquals(if (selected) -1 else android.graphics.Color.BLACK, actualMask[i])
+                                bin[i] = if (selected) raw[i] else bin[i]
+                            }
+                            assertArrayEquals(bin,actual)
+                            expected.setPixels(bin,0,w,0,0,w,h)
+                            val mapped = OutputGrid.restoreToInput(expected,source.width,source.height,profile.interpolation)
+                            try { assertTrue(mapped.sameAs(output.bitmap)) }
+                            finally { if (mapped !== expected) mapped.recycle() }
+                            assertEquals(source.width,output.bitmap.width)
+                            assertEquals(source.height,output.bitmap.height)
+                        } finally { expected.recycle(); composed.recycle(); mask.recycle(); output.bitmap.recycle() }
+                    }
+                    val full = cache.recompose(QualityComposition(AiOutputMode.FULL, 0f)).output
+                    try { assertTrue(baseline.bitmap.sameAs(full.bitmap)) } finally { full.bitmap.recycle() }
+                    assertThrows(CancellationException::class.java) { cache.recompose(QualityComposition()) { true } }
+                    assertFalse(source.isRecycled)
+                } finally {
+                    engine.close()
+                    cache.close(); cache.close()
+                    assertThrows(IllegalStateException::class.java) { cache.recompose(QualityComposition()) }
+                    diagnostics.dispose(); cache.initialOutput.bitmap.recycle(); baseline.bitmap.recycle()
+                }
+            }
+        } finally { source.recycle(); model.file.delete() }
+    }
+
+    @Test
+    fun mirroredRunCountsBothDirectionsAndKeepsGrid() {
+        val source = decodeSource("256-source.png")
+        val model = copyAssetModel("strnet2-256.onnx", "quality-mirror.onnx")
+        try {
+            AndroidRestorationEngine().use { engine ->
+                val profile = ProcessingProfile.experimental()
+                val runtime = RuntimeConfig(threads = 2)
+                val opts = ExperimentalRestorationOptions(quality = QualityInferenceOptions(MirrorEnhancement.HORIZONTAL_FLIP))
+                val a = engine.restoreRecomposable(model, source, profile, runtime, opts)
+                try {
+                    assertEquals(a.initialOutput.execution.tileCount * 2, a.initialOutput.execution.modelRunCount)
+                    assertEquals(source.width, a.initialOutput.bitmap.width)
+                    assertEquals(source.height, a.initialOutput.bitmap.height)
+                    val score = a.copyInferenceImage(QualityImage.SCORE)
+                    try { assertEquals(source.width,score.width); assertEquals(source.height,score.height) }
+                    finally { score.recycle() }
+                    val b = engine.restoreRecomposable(model, source, profile, runtime, opts.copy(blendMode = BlendMode.BULK))
+                    try {
+                        assertTrue(a.initialOutput.bitmap.sameAs(b.initialOutput.bitmap))
+                        val x = java.io.ByteArrayOutputStream().also { a.writeScores(it) }.toByteArray()
+                        val y = java.io.ByteArrayOutputStream().also { b.writeScores(it) }.toByteArray()
+                        assertArrayEquals(x,y)
+                    } finally { b.close(); b.initialOutput.bitmap.recycle() }
+                } finally { a.close(); a.initialOutput.bitmap.recycle() }
+            }
+        } finally { source.recycle(); model.file.delete() }
+    }
+
+    @Test
     fun lifecycleIdleReleaseCancellationAndReentrancyGuards() {
         val source = decodeSource("256-source.png")
         val model = copyAssetModel("strnet2-256.onnx", "contract-lifecycle.onnx")

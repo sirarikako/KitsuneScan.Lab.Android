@@ -21,6 +21,20 @@ object R8SmokeHarness {
             check(out.execution.actualBackend == Backend.CPU)
             check(out.execution.fallbackOccurred)
             check(out.execution.actualProviders.containsKey("CPUExecutionProvider"))
+            val retained = engine.restoreRecomposable(
+                model, source, ProcessingProfile.experimental(scale = scale),
+                RuntimeConfig(threads = 2), ExperimentalRestorationOptions(
+                    quality = QualityInferenceOptions(MirrorEnhancement.HORIZONTAL_FLIP)
+                )
+            )
+            try {
+                engine.releaseSession()
+                val adjusted = retained.recompose(QualityComposition(AiOutputMode.MASKED, 0.5f)).output
+                try {
+                    check(adjusted.bitmap.width == source.width && adjusted.bitmap.height == source.height)
+                    check(adjusted.execution.modelRunCount == 2 * adjusted.execution.tileCount)
+                } finally { adjusted.bitmap.recycle() }
+            } finally { retained.close(); retained.initialOutput.bitmap.recycle() }
             return out.bitmap
         }
     }

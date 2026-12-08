@@ -51,6 +51,9 @@ class MainActivity : Activity() {
     private lateinit var comparisonLabel: TextView
     private lateinit var comparisonLeft: ImageView
     private lateinit var comparisonRight: ImageView
+    private var zoom = 1f
+    private var centerX = 0.5f
+    private var centerY = 0.5f
     private lateinit var clearButton: Button
     private val adjustment = Runnable { applyComposition() }
     private lateinit var status: TextView
@@ -215,11 +218,57 @@ class MainActivity : Activity() {
         comparisonLabel = text("")
         val pair = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layout.addView(this) }
         fun compareView() = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.MATRIX
             pair.addView(this, LinearLayout.LayoutParams(0, (300 * resources.displayMetrics.density).toInt(), 1f))
         }
         comparisonLeft = compareView()
         comparisonRight = compareView()
+        val zoomLabel = text("同步缩放：1×；拖动任一对比图同步平移")
+        SeekBar(this).apply {
+            max = 6; progress = 0; layout.addView(this)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    zoom = 1f + value * 0.5f
+                    zoomLabel.text = "同步缩放：${zoom}×；拖动任一对比图同步平移"
+                    updateComparisonMatrices()
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }
+        for (view in listOf(comparisonLeft, comparisonRight)) {
+            view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateComparisonMatrices() }
+            var lastX = 0f
+            var lastY = 0f
+            view.setOnTouchListener { v, event ->
+                val drawable = view.drawable ?: return@setOnTouchListener false
+                if (zoom <= 1f) return@setOnTouchListener false
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        lastX = event.x; lastY = event.y
+                        v.parent.requestDisallowInterceptTouchEvent(true)
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dw = drawable.intrinsicWidth.toFloat()
+                        val dh = drawable.intrinsicHeight.toFloat()
+                        val factor = min(view.width / dw, view.height / dh) * zoom
+                        if (factor > 0f) {
+                            centerX = (centerX - (event.x-lastX)/(dw*factor)).coerceIn(0f,1f)
+                            centerY = (centerY - (event.y-lastY)/(dh*factor)).coerceIn(0f,1f)
+                            updateComparisonMatrices()
+                        }
+                        lastX = event.x; lastY = event.y
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        v.parent.requestDisallowInterceptTouchEvent(false)
+                        v.performClick(); true
+                    }
+                    else -> true
+                }
+            }
+        }
         compare.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(p: AdapterView<*>?) {}
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { refreshComparison() }
@@ -263,8 +312,13 @@ class MainActivity : Activity() {
         busy = value; modelButton.isEnabled = !value; encryptedButton.isEnabled = !value; imageButton.isEnabled = !value
         runButton.isEnabled = !value && model != null && image != null
         repeatButton.isEnabled = runButton.isEnabled
-        cancelButton.isEnabled = value; saveButton.isEnabled = !value && output != null; probeButton.isEnabled = !value
-        exportButton.isEnabled = !value && diagnosticExport != null
+        val pending = retained != null && mode.selectedItemPosition >= 0 && selectedComposition() != composition
+        cancelButton.isEnabled = value; saveButton.isEnabled = !value && !pending && output != null; probeButton.isEnabled = !value
+        exportButton.isEnabled = !value && !pending && diagnosticExport != null
+        if (!value && pending && !destroyed) {
+            threshold.removeCallbacks(adjustment)
+            threshold.post(adjustment)
+        }
         val editable = !value && retained == null
         listOf(tile, edge, scale, interpolation, scaleWindow, window, offset, threads, backend, strict, blend, samples, reuseSession, mirror, colorEnabled).forEach { it.isEnabled = editable }
         listOf(colorColors, colorMethod, colorStrength, colorDilation).forEach { it.isEnabled = editable && colorEnabled.isChecked }
@@ -298,13 +352,31 @@ class MainActivity : Activity() {
         }
         comparisonLeft.setImageBitmap(pair.first)
         comparisonRight.setImageBitmap(pair.second)
+        updateComparisonMatrices()
         comparisonLabel.text = if (pair.first == null || pair.second == null) "当前对比图未生成（彩笔功能需开启）" else compare.selectedItem.toString()
     }
 
+    private fun updateComparisonMatrices() {
+        for (view in listOf(comparisonLeft, comparisonRight)) {
+            val drawable = view.drawable ?: continue
+            val dw = drawable.intrinsicWidth.toFloat()
+            val dh = drawable.intrinsicHeight.toFloat()
+            if (view.width <= 0 || view.height <= 0 || dw <= 0 || dh <= 0) continue
+            val factor = min(view.width / dw, view.height / dh) * zoom
+            val displayedW = dw * factor
+            val displayedH = dh * factor
+            val left = if (displayedW <= view.width) (view.width-displayedW)/2f
+                else (view.width/2f-centerX*displayedW).coerceIn(view.width-displayedW,0f)
+            val top = if (displayedH <= view.height) (view.height-displayedH)/2f
+                else (view.height/2f-centerY*displayedH).coerceIn(view.height-displayedH,0f)
+            view.imageMatrix = android.graphics.Matrix().apply { setScale(factor,factor); postTranslate(left,top) }
+        }
+    }
+
     private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition): Pair<Bitmap, Bitmap> {
-        val composed = cache.copyPreviewImage(QualityImage.COMPOSED, policy, cancelled = { cancelled.get() })
+        val composed = cache.copyPreviewImage(QualityImage.COMPOSED, policy, maxEdge = 1600, cancelled = { cancelled.get() })
         try {
-            return composed to cache.copyPreviewImage(QualityImage.THRESHOLD_MASK, policy, cancelled = { cancelled.get() })
+            return composed to cache.copyPreviewImage(QualityImage.THRESHOLD_MASK, policy, maxEdge = 1600, cancelled = { cancelled.get() })
         } catch (t: Throwable) { composed.recycle(); throw t }
     }
 

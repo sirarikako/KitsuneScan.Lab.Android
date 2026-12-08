@@ -27,7 +27,7 @@ data class ColorPreeraseOptions(
 @OptIn(ExperimentalRestorationApi::class)
 internal object ColorPreerase {
     data class Result(val mask: Bitmap?, val repaired: Bitmap?)
-    fun apply(rgba: Mat, options: ColorPreeraseOptions, diagnostics: Boolean, cancelled: () -> Boolean): Result {
+    fun apply(rgba: Mat, options: ColorPreeraseOptions, diagnostics: Boolean, cancelled: () -> Boolean, sample: () -> Unit = {}): Result {
         if (!options.enabled) return Result(null, null)
         val mats = mutableListOf<Mat>()
         fun mat(): Mat = Mat().also { mats.add(it) }
@@ -42,42 +42,49 @@ internal object ColorPreerase {
             val w = rgb.cols()
             val h = rgb.rows()
             val n = w * h
-            val pixels = ByteArray(n * 3)
-            val hues = ByteArray(n * 3)
-            rgb.get(0, 0, pixels)
-            hsv.get(0, 0, hues)
             val lab = if (options.method in listOf(InkDetection.LAB, InkDetection.COMBINED)) {
-                val m = mat()
-                Imgproc.cvtColor(rgb, m, Imgproc.COLOR_RGB2Lab)
-                ByteArray(n * 3).also { m.get(0, 0, it) }
+                mat().also { Imgproc.cvtColor(rgb, it, Imgproc.COLOR_RGB2Lab) }
             } else null
             fun round(v: Double) = Math.rint(v).toInt()
             val spread = round(7.0 * options.strength / 100)
             val satMin = round(145.0 - options.strength)
             val valMin = round(60.0 - 35.0 * options.strength / 100)
             val delta = round(18.0 - 15.0 * options.strength / 100)
-            val selected = ByteArray(n)
+            val labMin = max(2, round(delta * 0.5))
+            val chromaMin = max(2, delta / 2)
+            val mask = Mat.zeros(h, w, CvType.CV_8UC1).also { mats.add(it) }
+            // Rows, not three full-page Java RGB/HSV/Lab copies. Local background
+            // remains float32 and uses the same OpenCV area/linear resize as Windows.
+            val rgbRow = ByteArray(w * 3)
+            val hsvRow = ByteArray(w * 3)
+            val labRow = ByteArray(w * 3)
+            val maskRow = ByteArray(w)
+            val chromaRow = FloatArray(w)
+            val bgRow = FloatArray(w)
+            fun chroma(j: Int, red: Boolean): Int {
+                val r = rgbRow[j].toInt() and 255
+                val g = rgbRow[j+1].toInt() and 255
+                val b = rgbRow[j+2].toInt() and 255
+                return if (red) r - max(g,b) else b - max(r,g)
+            }
+            sample()
             for (red in listOf(true, false)) {
                 if (red && options.colors == InkColors.BLUE || !red && options.colors == InkColors.RED) continue
                 checkCancelled()
-                val chroma = ShortArray(n)
-                for (i in 0 until n) {
-                    val j = i * 3
-                    val r = pixels[j].toInt() and 255
-                    val g = pixels[j+1].toInt() and 255
-                    val b = pixels[j+2].toInt() and 255
-                    chroma[i] = (if (red) r - max(g,b) else b - max(r,g)).toShort()
-                }
                 val background = if (options.method in listOf(InkDetection.LOCAL, InkDetection.COMBINED)) {
                     val src = mat()
                     src.create(h,w,CvType.CV_32FC1)
                     for (y in 0 until h) {
                         checkCancelled()
-                        src.put(y,0,FloatArray(w) { chroma[y*w+it].toFloat() })
+                        rgb.get(y,0,rgbRow)
+                        for (x in 0 until w) chromaRow[x] = chroma(x*3,red).toFloat()
+                        src.put(y,0,chromaRow)
                     }
+                    sample()
                     val ratio = min(1.0,512.0/max(w,h))
                     val small = mat()
                     Imgproc.resize(src,small,Size(max(1,round(w*ratio)).toDouble(),max(1,round(h*ratio)).toDouble()),0.0,0.0,Imgproc.INTER_AREA)
+                    src.release()
                     val positive = mat()
                     small.convertTo(positive,CvType.CV_8UC1)
                     val median = mat()
@@ -86,34 +93,40 @@ internal object ColorPreerase {
                     median.convertTo(medianFloat,CvType.CV_32FC1)
                     val bg = mat()
                     Imgproc.resize(medianFloat,bg,Size(w.toDouble(),h.toDouble()),0.0,0.0,Imgproc.INTER_LINEAR)
-                    src.release()
-                    FloatArray(n).also { bg.get(0,0,it); bg.release() }
+                    small.release(); positive.release(); median.release(); medianFloat.release()
+                    sample()
+                    bg
                 } else null
-                for (i in 0 until n) {
-                    if (i % w == 0) checkCancelled()
-                    val j = i * 3
-                    val hue = hues[j].toInt() and 255
-                    val sat = hues[j+1].toInt() and 255
-                    val value = hues[j+2].toInt() and 255
-                    if (value < valMin) continue
-                    val hsvMatch = sat >= satMin && if (red) hue <= 5+spread || hue >= 175-spread else hue in (105-spread)..(125+spread)
-                    val rgbMatch = chroma[i] >= delta
-                    val axis = if (lab == null) 0 else if (red) (lab[j+1].toInt() and 255)-128 else 128-(lab[j+2].toInt() and 255)
-                    val labMatch = axis >= max(2,round(delta*0.5)) && chroma[i] >= max(2,delta/2)
-                    val localMatch = background != null && chroma[i] >= max(2,delta/2) && chroma[i]-background[i] >= delta
-                    val match = when(options.method) {
-                        InkDetection.HSV -> hsvMatch
-                        InkDetection.RGB -> rgbMatch
-                        InkDetection.LAB -> labMatch
-                        InkDetection.LOCAL -> localMatch
-                        InkDetection.COMBINED -> hsvMatch || localMatch && (rgbMatch || labMatch)
+                for (y in 0 until h) {
+                    checkCancelled()
+                    rgb.get(y,0,rgbRow); hsv.get(y,0,hsvRow); lab?.get(y,0,labRow)
+                    mask.get(y,0,maskRow); background?.get(y,0,bgRow)
+                    for (x in 0 until w) {
+                        val j = x * 3
+                        val hue = hsvRow[j].toInt() and 255
+                        val sat = hsvRow[j+1].toInt() and 255
+                        val value = hsvRow[j+2].toInt() and 255
+                        if (value < valMin) continue
+                        val hsvMatch = sat >= satMin && (if (red) hue <= 5+spread || hue >= 175-spread else hue in (105-spread)..(125+spread))
+                        val c = chroma(j, red)
+                        val rgbMatch = c >= delta
+                        val axis = if (lab == null) 0 else if (red) (labRow[j+1].toInt() and 255)-128 else 128-(labRow[j+2].toInt() and 255)
+                        val labMatch = axis >= labMin && c >= chromaMin
+                        val localMatch = background != null && c >= chromaMin && c-bgRow[x] >= delta
+                        val match = when(options.method) {
+                            InkDetection.HSV -> hsvMatch
+                            InkDetection.RGB -> rgbMatch
+                            InkDetection.LAB -> labMatch
+                            InkDetection.LOCAL -> localMatch
+                            InkDetection.COMBINED -> hsvMatch || localMatch && (rgbMatch || labMatch)
+                        }
+                        if(match) maskRow[x] = 255.toByte()
                     }
-                    if(match) selected[i] = 255.toByte()
+                    mask.put(y,0,maskRow)
                 }
+                background?.release()
             }
-            val mask = mat()
-            mask.create(h,w,CvType.CV_8UC1)
-            mask.put(0,0,selected)
+            hsv.release(); lab?.release()
             if (options.dilation > 0) {
                 val k = (2*options.dilation+1).toDouble()
                 val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE,Size(k,k)).also { mats.add(it) }
@@ -126,7 +139,9 @@ internal object ColorPreerase {
             if (count > 0) {
                 val repaired = mat()
                 Photo.inpaint(rgb,mask,repaired,3.0,Photo.INPAINT_TELEA)
+                sample()
                 repaired.copyTo(rgb,mask)
+                repaired.release()
                 Imgproc.cvtColor(rgb,rgba,Imgproc.COLOR_RGB2RGBA)
             }
             checkCancelled()
@@ -138,6 +153,7 @@ internal object ColorPreerase {
                 repairedBitmap = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
                 org.opencv.android.Utils.matToBitmap(rgba,repairedBitmap)
             }
+            sample()
             return Result(maskBitmap,repairedBitmap)
         } catch(t: Throwable) {
             maskBitmap?.recycle()

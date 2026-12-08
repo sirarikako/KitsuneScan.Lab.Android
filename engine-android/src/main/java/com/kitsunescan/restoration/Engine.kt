@@ -104,7 +104,7 @@ internal object Engine {
         val prepStart = SystemClock.elapsedRealtime()
         try {
             Utils.bitmapToMat(source, rgba)
-            colorResult = ColorPreerase.apply(rgba, quality.color, diagnostics, cancelled)
+            colorResult = ColorPreerase.apply(rgba, quality.color, diagnostics, cancelled, ::sample)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
             Imgproc.adaptiveThreshold(
                 gray,
@@ -325,7 +325,14 @@ internal object Engine {
         } finally {
             if (sessionCache == null) cache.close()
         }
-        val result = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+        val result = try {
+            Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+        } catch (t: Throwable) {
+            pre?.recycle()
+            colorResult?.mask?.recycle()
+            colorResult?.repaired?.recycle()
+            throw t
+        }
         val score = try {
             if (diagnostics) Bitmap.createBitmap(maskPixels, w, h, Bitmap.Config.ARGB_8888) else null
         } catch (t: Throwable) {
