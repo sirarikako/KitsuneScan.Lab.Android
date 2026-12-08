@@ -53,15 +53,19 @@ internal class QualityArtifacts(
         require(binary.size == restored.size && binary.size == score.size)
     }
 
-    fun render(kind: QualityImage, policy: QualityComposition, cancelled: () -> Boolean): Bitmap {
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    fun render(kind: QualityImage, policy: QualityComposition, cancelled: () -> Boolean, maxEdge: Int = 0): Bitmap {
+        require(maxEdge >= 0)
+        val ratio = if (maxEdge == 0) 1.0 else minOf(1.0, maxEdge.toDouble() / maxOf(width, height))
+        val targetW = maxOf(1, kotlin.math.round(width * ratio).toInt())
+        val targetH = maxOf(1, kotlin.math.round(height * ratio).toInt())
+        val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
         try {
-            val row = IntArray(width)
-            for (y in 0 until height) {
+            val row = IntArray(targetW)
+            for (y in 0 until targetH) {
                 if (cancelled()) throw CancellationException("已取消")
-                val start = y * width
+                val start = minOf(height - 1, ((y + 0.5) * height / targetH).toInt()) * width
                 for (x in row.indices) {
-                    val i = start + x
+                    val i = start + minOf(width - 1, ((x + 0.5) * width / targetW).toInt())
                     val base = QualityAlgorithms.gray(binary[i].toInt() and 255)
                     row[x] = when (kind) {
                         QualityImage.MODEL_INPUT -> base
@@ -73,7 +77,7 @@ internal class QualityArtifacts(
                         QualityImage.COMPOSED -> QualityAlgorithms.composePixel(base, restored[i], score[i], policy)
                     }
                 }
-                bitmap.setPixels(row, 0, width, 0, y, width, 1)
+                bitmap.setPixels(row, 0, targetW, 0, y, targetW, 1)
             }
             if (cancelled()) throw CancellationException("已取消")
             return bitmap
@@ -118,6 +122,13 @@ class RecomposableRestoration internal constructor(
         composition: QualityComposition = initialComposition,
         cancelled: () -> Boolean = { false }
     ): Bitmap = requireArtifacts().render(kind, composition, cancelled)
+
+    /** Nearest-center sample of the composed inference grid, for previews only. */
+    @Synchronized
+    fun copyPreviewImage(kind: QualityImage, composition: QualityComposition, maxEdge: Int = 1200, cancelled: () -> Boolean = { false }): Bitmap {
+        require(maxEdge > 0)
+        return requireArtifacts().render(kind, composition, cancelled, maxEdge)
+    }
 
     @Synchronized
     fun recompose(
