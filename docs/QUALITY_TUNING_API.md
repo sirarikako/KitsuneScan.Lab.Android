@@ -1,0 +1,104 @@
+# 画质调节候选 API（未冻结）
+
+本次属于算法实验型 PR。STRnet2、ONNX 输入输出契约、Tile/Halo/Margin/edge 填充、分块融合及默认 FULL 管线不变；当前正式主 App 不应启用 `@ExperimentalRestorationApi`。冻结须经过真机画质、兼容性和内存验收，按 [ENGINE_DELIVERY.md](ENGINE_DELIVERY.md) 执行。没有更换模型或引入新的权重。
+
+## 参数
+
+| 职责 | 参数 | 合法值 / 默认值 | 修改后 |
+|---|---|---|---|
+| 预处理 | ProcessingProfile.window | 奇数 11–151 / 101 | 重新推理 |
+| 预处理 | ProcessingProfile.offset | 0–30 / 10 | 重新推理 |
+| 预处理 | scale / interpolation / scaleWindow | 1/1.5/2/2.5×，BICUBIC/LANCZOS4，是否随倍率调整窗口 / 1×、BICUBIC、false | 重新推理 |
+| 推理 | QualityInferenceOptions.mirror | NONE / HORIZONTAL_FLIP；默认 NONE | 重新推理 |
+| 预处理 | color.enabled | false / true；默认 false | 重新推理 |
+| 预处理 | color.colors | RED / BLUE / RED_BLUE；默认 RED_BLUE | 重新推理 |
+| 预处理 | color.method | HSV / RGB / LAB / LOCAL / COMBINED；默认 COMBINED | 重新推理 |
+| 预处理 | color.strength | 0–100 / 50 | 重新推理 |
+| 预处理 | color.dilation | 0–3 / 0，推理网格像素 | 重新推理 |
+| 合成 | QualityComposition.mode | FULL / MASKED；默认 FULL | 仅重新合成 |
+| 合成 | handwritingThreshold | 有限 Float32 0–1 / 0.5；Lab 步长 0.05 | 仅重新合成 |
+| 运行时 | RuntimeConfig | 原有 Backend/threads/session/strict 等 | 新推理 |
+| 实验 | blendMode / sampleEvery | 原有默认 NATIVE / 8 | 新推理 |
+
+模型文件、SHA256、Tile、输入图（内容或几何变换）变化也须重新推理。1200 万推理像素硬上限不变。FULL 不受阈值影响；MASKED 阈值越低允许修改区域越大。分数是未经校准的模型输出，不表示概率。彩笔识别强度拓宽检测条件，不改变修复透明度；高强度与扩张可能误删印刷内容。
+
+## 算法与 Windows 差异
+
+处理顺序：推理倍率 → 可选彩笔预擦除 → 灰度/高斯自适应二值化 → STRnet2 分块 → 可选镜像输出均值 → 分块加权融合 → FULL/MASKED → OutputGrid 还原到输入尺寸。
+
+- 手写分数：mask 三通道均值后裁剪至 [0,1]；分块按现有权重融合，完整浮点分数最终除以权重后再判断 `score >= threshold`，绝不按 tile 阈值化。镜像按正常/水平翻转输入两次运行，同一 Session；翻转回输出坐标，先计算 RGB 浮点均值及各方向归约后的 score 均值，再进入原有融合算法。仍使用现有 RGB 量化及边界规则，不移植 Windows upstream preset 的其他变化。
+- FULL：原有融合修复图；MASKED：以本次实际送入模型的二值图为基础，只替换达到阈值的像素；Windows 的彩色（或预擦除彩色）底图不是 Android 合成基础。独立彩笔掩膜不与 AI 阈值掩膜混用。
+- 彩笔：移植 Windows hue/saturation/value、signed RGB difference、Lab axis 和 512 最长边局部色差背景（11×11 median），组合条件沿用 Windows；椭圆核扩张、Telea 3px inpaint，掩膜外像素保留。Android 对全部方法都拒绝覆盖大于 40% 的掩膜（Windows HSV 仅禁止全覆盖），为主动的保守安全差异。不是可靠的手写/彩色印刷分类器。默认关闭。
+- 不修改调用方原图。BinaryReference 继续从同一次二值化生成，使用现有 KBR1 和 pixel-center-any-ink 映射；正式输出强制输入宽高。
+
+## API 示例（仅 Lab / 合法候选测试）
+
+```kotlin
+@OptIn(ExperimentalRestorationApi::class)
+fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bitmap) {
+    val opts = ExperimentalRestorationOptions(
+        quality = QualityInferenceOptions(
+            mirror = MirrorEnhancement.NONE,
+            color = ColorPreeraseOptions(enabled = false)
+        ),
+        composition = QualityComposition(AiOutputMode.FULL, 0.5f)
+    )
+    val cache = engine.restoreRecomposable(
+        model, input, ProcessingProfile.experimental(), RuntimeConfig(),
+        experimental = opts
+    )
+    try {
+        engine.releaseSession() // cache 不依赖 Session
+        val policy = QualityComposition(AiOutputMode.MASKED, 0.35f)
+        val adjusted = cache.recompose(policy)
+        try {
+            // adjusted.output.bitmap 是输入尺寸；adjusted.composition / recompositionMs
+            // 记录本次合成；output.execution 仍记录原始推理，不代表本次执行 ORT。
+            val mask = cache.copyInferenceImage(QualityImage.THRESHOLD_MASK, policy)
+            try { /* consume mask on inference grid */ } finally { mask.recycle() }
+        } finally { adjusted.output.bitmap.recycle() }
+    } finally {
+        cache.close()
+        cache.initialOutput.bitmap.recycle()
+    }
+}
+```
+
+只需要一次性处理时可使用实验 `restore(..., experimental = opts)`；FULL 默认不创建全页 Float32 缓存，MASKED 只在本次执行内使用中间结果。原有正式 `restore(model, source, profile, runtime, ...)` 不需要改调用方式。诊断回调可选（彩笔诊断位图仅在开启彩笔且请求诊断时提供）；接收者负责 dispose。
+
+### 快照生命周期、线程与失效
+
+- `RecomposableRestoration` 是一次推理的不可替换快照，不是按文件路径自动命中的全局缓存。内部独占二值字节数组、修复 ARGB 数组及 Float32 分数数组。不暴露可变数组或 ORT 对象。
+- 模型、profile、runtime、图像网格与原始推理执行信息由 initialOutput 携带；inferenceOptions/initialComposition 记录该次配置。调用方必须在更换输入或推理配置时关闭旧快照，不能把旧结果标为新配置。Lab 锁定推理相关控件，点击清理结果解锁；换图/换模型/重新处理自动清理。
+- 快照可反复合成、释放引擎 Session 或关闭引擎后仍可使用。close 幂等，释放数组引用；不回收调用方输入、initialOutput.bitmap、其他返回位图。所有返回位图由调用方回收。
+- 快照方法串行同步；在后台 worker 调用，不在取消回调重入快照。每行检查取消，OpenCV 调用本身不可中断；关闭等待当前调用结束。不要与另一个线程同时回收使用中的 Bitmap。
+- `copyInferenceImage` 返回完整推理网格；`copyPreviewImage` 最近像素中心采样，仅为预览，不能代替正式合成。score 灰度 PNG 仅用于显示；`writeScores` 写出原始 Float32 little-endian row-major（无头，尺寸来自 effectiveConfig/metadata），不关闭输出流。
+
+### 内存与性能
+
+1200 万像素：二值 ByteArray 12 MB、ARGB IntArray 48 MB、Float32 分数 48 MB，快照数组约 108 MB（十进制，约 103 MiB）。另有原图、输出、Lab 诊断 Bitmap、重合成临时位图、滑动融合带、ORT 和 Native 内存；不能把 108 MB 当作总峰值。仅按需启用快照；Lab 彩笔检测使用逐行 Java 数组，LOCAL 使用 OpenCV Float32 背景，及时释放临时 Mat。预览最长边 1600，实际保存和 ZIP 合成始终用全分辨率。8-bit 分数量化会引入最大约 0.5/255（0.00196）的绝对误差，阈值附近可能错误选择像素，本次不采用量化缓存。Float32 实际消耗及低内存安全性需真机测试；遇到内存不足应降低基础长边/倍率。镜像模型执行次数为分块数×2，实际耗时和收益待测。模型运行次数及 ORT 时间表示最终成功执行路径，自动回退前失败尝试单独按现有 fallback reason 记录。PSS 是离散采样而非连续峰值。
+
+## Lab 操作与 ZIP
+
+1. 选模型、图像，调整推理参数；默认 FULL、镜像关闭、彩笔关闭。
+2. 开始处理，最后一轮保留快照。完成后 FULL/MASKED 与阈值可直接调整，滑条短延迟合并请求或松手更新，合成期间禁用保存与参数操作。清理结果后才允许改变推理配置。
+3. 默认对比二值模型输入/AI 原始结果。可切换二值/当前合成、原始 AI/当前合成、彩色原图/彩笔预擦除、分数/阈值掩膜、彩笔掩膜/预擦除。左右共享缩放与平移；合成/掩膜交互预览为最近中心采样，细节验收用完整 ZIP。
+4. 保存 PNG 是本次合成的输入尺寸结果；导出 ZIP 不重新推理。现有 original.png、model_input.png、ai_raw.png、score.png、base_original.png（>1×）、metadata.json、run_log.txt 语义保持。增加 color_result.png/color_mask.png（开启时），ai_threshold_mask.png、composed_inference.png、result.png（输入尺寸）、score_f32le.bin。metadata 记录原始推理参数、当前合成策略、缓存合成耗时及网格。ZIP 含私人原始图，用户显式本地导出，不自动上传。
+
+## 自动验证与 S25 真机计划
+
+新增 JVM 测试：阈值边界、NaN/Inf、单调性、FULL 独立、融合分数精度、镜像坐标及双输出均值。
+新增 Android 合成模型测试：1/1.5/2/2.5×、奇数非方形页、独立 Float32 参考掩膜/合成及输出网格、KBR1 默认回归、关闭 Session/引擎后多次合成、释放与取消、镜像次数与 Kotlin/Native 一致性；新增彩笔合成图测试与 R8 候选接口 smoke。既有合成参考、默认 FULL、1200 万上限、正式入口、CI 门禁仍执行。实际通过状态以对应 PR Actions 为准，不在此预宣告。
+
+| 组 | 对照 |
+|---|---|
+| A | 原默认 FULL，101/10、1×，同模型和后端 |
+| B | MASKED 0.2 / 0.35 / 0.5 / 0.65 / 0.8 |
+| C | NONE / HORIZONTAL_FLIP（保持其他参数一致） |
+| D | 彩笔关闭/开启，红/蓝/红蓝与检测方法 |
+| E | 强度 25/50/75 |
+| F | 扩张 0/1/2/3 |
+| G | 同快照连续调整、Session 释放后调整、重合成耗时与连续 PSS |
+| H | 低分辨率与 1200 万上限附近，比较 Float32 内存；离线用 8-bit 重建分数与 Float32 阈值掩膜差异 |
+
+固定相同输入、模型 SHA、后端及倍率，观察黑笔/铅笔/彩笔残留、印刷文字/数学符号/几何线条/表格/彩印误擦、淡笔及偏色纸、重叠区域、连续处理稳定性。先 CPU/合成回归，再 S25 HTP 私有候选 APK 真机；GPU/NPU、真实模型质量、12MP 内存压力与连续实测未执行，不标记为通过。保存真实验收证据后按规范冻结。主 App 后续仅在正式化后接入新的画质配置与快照所有权、页面状态失效、后台重合成和对比 UI；不重复维护算法。

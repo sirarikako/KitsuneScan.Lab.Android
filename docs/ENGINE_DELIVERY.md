@@ -31,6 +31,8 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 - **`@ExperimentalRestorationApi` 编译期隔离**：
   - `BlendMode` 对照、`sampleEvery`、推理尺度诊断图像回调（`RestorationDiagnostics`：`inferenceOriginal` / `modelInput` / `inferenceRaw` / `score`）以及未冻结多倍率实验构造 `ProcessingProfile.experimental(...)` 均标记 `@ExperimentalRestorationApi`（`RequiresOptIn.Level.ERROR`）。主仓不启用该注解，从编译期阻断实验旋钮误入正式链路。
 
+- 画质调节候选（阈值、输出模式、镜像、彩笔与独立推理快照）继续使用 `@ExperimentalRestorationApi` 隔离；API、所有权、失效、取消、分数精度及画质验收见 [QUALITY_TUNING_API.md](QUALITY_TUNING_API.md)。普通正式入口与 KBR1/OutputGrid 契约不变。未经真机验收不得冻结。
+
 ## 跨仓开发与验收
 
 - **算法实验型**覆盖模型、后端、算法、性能和画质优化。原则上先在 Lab 做专项真机实验，取得验收证据并冻结引擎后接入主 App。真实验收也可使用主 App 取得的同版本、同后端证据。
