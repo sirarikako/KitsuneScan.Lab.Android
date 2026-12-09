@@ -89,10 +89,11 @@ private fun LabWorkspace(vm: LabViewModel) {
         if (vm.fullscreen) vm.showFullscreen(false) else vm.navigate(0)
     }
     Scaffold(
-        modifier = Modifier.displayCutoutPadding(),
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Column(Modifier.fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("KitsuneScan Lab", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                     if (vm.fullscreen) TextButton(onClick = { vm.showFullscreen(false) }) { Text("退出全屏") }
@@ -209,8 +210,10 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                 Text("模型分块：${vm.loadedModelTile ?: "未加载"}（模型管理中设置）")
                 Toggle("水平镜像双次推理", c.mirror, enabled) { v -> vm.updateConfig { it.copy(mirror = v) } }
             }
-            Group("05 运行环境", "${vm.backends[c.backendIndex].label} · ${c.threads}线程", false) {
-                Choice("推理后端", c.backendIndex, vm.backends.mapIndexed { i, b -> i to b.label }, enabled, vm::selectBackend)
+            val backendOverride = vm.unavailableSavedBackend?.let { "上次：${it}（不可用，请重选）" }
+            Group("05 运行环境", "${backendOverride ?: vm.backends[c.backendIndex].label} · ${c.threads}线程", false) {
+                Choice("推理后端", c.backendIndex, vm.backends.mapIndexed { i, b -> i to b.label },
+                    enabled, selectedLabelOverride = backendOverride, onChange = vm::selectBackend)
                 vm.unavailableSavedBackend?.let { Text("上次后端 $it 不可用，请明确重新选择后端", color = MaterialTheme.colorScheme.error) }
                 Toggle("严格禁止 CPU 回退（加速后端）", c.strict, enabled) { v -> vm.updateConfig { it.copy(strict = v) } }
                 Choice("CPU / XNNPACK 线程", c.threads, listOf(1, 2, 4, 6, 8).map { it to "$it" }, enabled) { v -> vm.updateConfig { it.copy(threads = v) } }
@@ -250,13 +253,14 @@ private fun Group(title: String, summary: String, defaultOpen: Boolean, content:
 }
 
 @Composable
-private fun <T> Choice(label: String, value: T, options: List<Pair<T, String>>, enabled: Boolean, onChange: (T) -> Unit) {
+private fun <T> Choice(label: String, value: T, options: List<Pair<T, String>>, enabled: Boolean,
+                       selectedLabelOverride: String? = null, onChange: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Column {
         Text(label, style = MaterialTheme.typography.bodySmall)
         Box {
             OutlinedButton(enabled = enabled, onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-                Text(options.firstOrNull { it.first == value }?.second ?: value.toString(), Modifier.weight(1f))
+                Text(selectedLabelOverride ?: options.firstOrNull { it.first == value }?.second ?: value.toString(), Modifier.weight(1f))
                 Text("⌄")
             }
             DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
@@ -292,6 +296,7 @@ private fun ResultPage(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
         return
     }
     BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp)) {
+        val controlsMaxHeight = maxHeight * 0.42f
         if (maxWidth > maxHeight) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ComparisonArea(vm, Modifier.weight(1f).fillMaxHeight())
@@ -300,7 +305,7 @@ private fun ResultPage(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
         } else {
             Column(Modifier.fillMaxSize()) {
                 ComparisonArea(vm, Modifier.weight(1f).fillMaxWidth())
-                Column(Modifier.heightIn(max = maxHeight * 0.42f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) { ResultControls(vm, save, export) }
+                Column(Modifier.heightIn(max = controlsMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) { ResultControls(vm, save, export) }
             }
         }
     }
@@ -311,7 +316,7 @@ private fun ComparisonArea(vm: LabViewModel, modifier: Modifier) {
     val (left, right) = vm.pair
     val labels = vm.comparisonNames[vm.compareIndex].split(" / ")
     Column(modifier) {
-        Choice("比较图像（同一坐标网格）", vm.compareIndex, vm.comparisonNames.mapIndexed { i, n -> i to n }, true, vm::selectComparison)
+        Choice("比较图像（同一坐标网格）", vm.compareIndex, vm.comparisonNames.mapIndexed { i, n -> i to n }, true, onChange = vm::selectComparison)
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(labels.first(), style = MaterialTheme.typography.labelSmall)
@@ -372,7 +377,7 @@ private fun ComparisonImage(bitmap: Bitmap?, label: String, vm: LabViewModel, mo
 private fun ResultControls(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
     HorizontalDivider()
     Text("结果合成 · 无需 AI 推理", style = MaterialTheme.typography.titleSmall)
-    Choice("输出模式", vm.modeIndex, listOf(0 to "完整修复 FULL", 1 to "掩膜修复 MASKED"), vm.canAdjust, vm::changeMode)
+    Choice("输出模式", vm.modeIndex, listOf(0 to "完整修复 FULL", 1 to "掩膜修复 MASKED"), vm.canAdjust, onChange = vm::changeMode)
     Text("手写分数阈值：${String.format(Locale.ROOT, "%.2f", vm.thresholdStep / 20f)}" +
         if (vm.modeIndex == 0) "（FULL 不生效）" else "（分数，非概率）")
     Slider(vm.thresholdStep.toFloat() / 20f, { vm.changeThreshold((it * 20).roundToInt()) },
