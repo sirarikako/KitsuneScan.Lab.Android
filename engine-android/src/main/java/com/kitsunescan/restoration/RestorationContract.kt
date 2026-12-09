@@ -805,6 +805,8 @@ class AndroidRestorationEngine internal constructor(
                         "窗口 ${profile.window} → $effectiveWindow | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
                     val fullLog = "$scaleReport\n${raw.log}" +
                         "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold} · 强制擦白阈值: ${composition.hardEraseThreshold} · AI 扩张: ${composition.expansionMode.name}/${composition.dilationRadius}px (推理网格)/${composition.expansionTarget.name}" +
+                        "\n连通扩张: seed=${composition.connectedSeedThreshold}, candidate=${composition.connectedCandidateThreshold}, effectiveDistance=${composition.effectiveConnectedMaxDistance}px, nearInk=${composition.connectedRestrictNearOriginalInk}" +
+                        "\n残留清理: ${composition.residualCleanup} · 小噪点清理: ${composition.noiseCleanup}" +
                         "\n彩笔预擦除: ${quality.color.enabled} · 颜色: ${quality.color.colors.name} · 方法: ${quality.color.method.name} · 强度: ${quality.color.strength} · 扩张: ${quality.color.dilation}px (推理网格)" +
                         (fallback?.let { "\n自动回退原因: $it" } ?: "")
 

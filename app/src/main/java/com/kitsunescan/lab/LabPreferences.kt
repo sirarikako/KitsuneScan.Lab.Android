@@ -79,10 +79,33 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
         fun step(name: String, default: Int) = j.optInt(name, default).coerceIn(0, 20)
         val threshold = step("thresholdStep", legacyStep)
         val hard = step("hardEraseStep", 16).let { if (mode == AiOutputMode.HYBRID) maxOf(it, threshold) else it }
-        return QualityComposition(mode, threshold / 20f, hard / 20f,
-            AiMaskExpansionMode.entries.find { it.name == j.optString("expansionMode") } ?: AiMaskExpansionMode.NONE,
+        val expansion = AiMaskExpansionMode.entries.find { it.name == j.optString("expansionMode") } ?: AiMaskExpansionMode.NONE
+        fun score(key: String, default: Float): Float =
+            j.optDouble(key, default.toDouble()).toFloat().takeIf { it.isFinite() && it in 0f..1f } ?: default
+        val candidate = score("connectedCandidateThreshold", 0.1f)
+        val seed = score("connectedSeedThreshold", 0.8f).let {
+            if (expansion == AiMaskExpansionMode.HYSTERESIS_CONNECTED) maxOf(it, candidate) else it
+        }
+        return QualityComposition(mode, threshold / 20f, hard / 20f, expansion,
             j.optInt("dilationRadius", 0).coerceIn(0, 8),
-            AiMaskExpansionTarget.entries.find { it.name == j.optString("expansionTarget") } ?: AiMaskExpansionTarget.REPLACEMENT_ONLY)
+            AiMaskExpansionTarget.entries.find { it.name == j.optString("expansionTarget") } ?: AiMaskExpansionTarget.REPLACEMENT_ONLY,
+            connectedSeedThreshold = seed, connectedCandidateThreshold = candidate,
+            connectedMaxDistance = j.optInt("connectedMaxDistance", 4).coerceIn(1, 12),
+            connectedRestrictNearOriginalInk = j.optBoolean("connectedRestrictNearOriginalInk", true),
+            residualCleanup = ResidualCleanupOptions(
+                enabled = j.optBoolean("residualEnabled", false),
+                minCandidateScore = score("residualMinCandidateScore", 0.15f),
+                maxNeighborDistance = j.optInt("residualMaxNeighborDistance", 2).coerceIn(1, 8),
+                maxComponentArea = j.optInt("residualMaxComponentArea", 400).coerceIn(1, 5000),
+                minScorePixelRatio = score("residualMinScorePixelRatio", 0.35f)
+            ),
+            noiseCleanup = NoiseCleanupOptions(
+                enabled = j.optBoolean("noiseEnabled", false),
+                maxNoiseArea = j.optInt("noiseMaxArea", 16).coerceIn(1, 200),
+                minScoreEvidence = score("noiseMinScoreEvidence", 0.15f),
+                requireNearAiErased = j.optBoolean("noiseRequireNearAiErased", true),
+                maxNeighborDistance = j.optInt("noiseMaxNeighborDistance", 4).coerceIn(1, 12)
+            ))
     }
     fun mode(): Int = composition().mode.ordinal
     fun threshold(): Int = kotlin.math.round(composition().handwritingThreshold * 20).toInt()
@@ -98,6 +121,20 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
             .put("hardEraseStep", kotlin.math.round(policy.hardEraseThreshold * 20).toInt())
             .put("expansionMode", policy.expansionMode.name).put("dilationRadius", policy.dilationRadius)
             .put("expansionTarget", policy.expansionTarget.name)
+            .put("connectedSeedThreshold", policy.connectedSeedThreshold.toDouble())
+            .put("connectedCandidateThreshold", policy.connectedCandidateThreshold.toDouble())
+            .put("connectedMaxDistance", policy.connectedMaxDistance)
+            .put("connectedRestrictNearOriginalInk", policy.connectedRestrictNearOriginalInk)
+            .put("residualEnabled", policy.residualCleanup.enabled)
+            .put("residualMinCandidateScore", policy.residualCleanup.minCandidateScore.toDouble())
+            .put("residualMaxNeighborDistance", policy.residualCleanup.maxNeighborDistance)
+            .put("residualMaxComponentArea", policy.residualCleanup.maxComponentArea)
+            .put("residualMinScorePixelRatio", policy.residualCleanup.minScorePixelRatio.toDouble())
+            .put("noiseEnabled", policy.noiseCleanup.enabled)
+            .put("noiseMaxArea", policy.noiseCleanup.maxNoiseArea)
+            .put("noiseMinScoreEvidence", policy.noiseCleanup.minScoreEvidence.toDouble())
+            .put("noiseRequireNearAiErased", policy.noiseCleanup.requireNearAiErased)
+            .put("noiseMaxNeighborDistance", policy.noiseCleanup.maxNeighborDistance)
         prefs.edit().putString("labCompositionV2", j.toString()).apply()
     }
     fun saveComparison(index: Int) {
