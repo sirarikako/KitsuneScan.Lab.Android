@@ -21,7 +21,7 @@ class LabPreferencesTest {
             val policy = QualityComposition(AiOutputMode.HYBRID, 0.4f, 0.7f,
                 AiMaskExpansionMode.HYSTERESIS_CONNECTED, 3, AiMaskExpansionTarget.BOTH,
                 0.73f, 0.22f, 7, false,
-                ResidualCleanupOptions(true, 0.28f, 5, 1234, 0.67f),
+                ResidualCleanupOptions(true, 0.28f, 12, 1234, 0.67f),
                 NoiseCleanupOptions(true, 31, 0.23f, false, 9))
             store.saveComposition(policy)
             store.saveComparison(LabComparison.INPUT_NOISE.ordinal)
