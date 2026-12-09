@@ -27,14 +27,21 @@ internal class QualityEvaluation(
     private val hardExpanded: ByteArray?
     private val expansionMs: Long
     private var compositionMs = 0L
+    private val cleanupFlags: ByteArray?
+    private val residualCleanupMs: Long
+    private val noiseCleanupMs: Long
+    private val cleanupNeighborhoodMs: Long
     init {
         val started = System.nanoTime()
-        val spatial = policy.hasSpatialPostprocessing
+        val spatial = policy.hasMaskExpansion
         val replacement = spatial && (policy.mode == AiOutputMode.MASKED ||
             policy.mode == AiOutputMode.HYBRID && policy.expansionTarget != AiMaskExpansionTarget.HARD_ERASE_ONLY)
         val hard = spatial && (policy.mode == AiOutputMode.HARD_ERASE ||
             policy.mode == AiOutputMode.HYBRID && policy.expansionTarget != AiMaskExpansionTarget.REPLACEMENT_ONLY)
         fun mask(predicate: (Int) -> Boolean): ByteArray {
+            if (policy.expansionMode == AiMaskExpansionMode.HYSTERESIS_CONNECTED) {
+                return SpatialCleanup.connectedExpansion(binary, score, width, height, policy, predicate, cancelled)
+            }
             val values = ByteArray(binary.size)
             for (y in 0 until height) {
                 checkCancelled()
@@ -49,6 +56,42 @@ internal class QualityEvaluation(
         replacementExpanded = if (replacement) mask { i -> score[i] >= policy.handwritingThreshold } else null
         hardExpanded = if (hard) mask(::baseHard) else null
         expansionMs = (System.nanoTime() - started) / 1_000_000
+        val residual = policy.residualCleanup
+        val noise = policy.noiseCleanup
+        cleanupFlags = if (residual.enabled || noise.enabled) ByteArray(binary.size) else null
+        var nearMs = 0L
+        var residualMs = 0L
+        var noiseMs = 0L
+        if (cleanupFlags != null) {
+            val nearDistance = maxOf(if (residual.enabled) residual.maxNeighborDistance else 0,
+                if (noise.enabled && noise.requireNearAiErased) noise.maxNeighborDistance else 0)
+            val nearStart = System.nanoTime()
+            // The seed evidence comes exclusively from raw AI, not from previous cleanup.
+            val near = if (nearDistance > 0) SpatialCleanup.aiErasedNeighborhood(binary, restored,
+                width, height, nearDistance, cancelled) else null
+            nearMs = if (nearDistance > 0) (System.nanoTime() - nearStart) / 1_000_000 else 0
+            if (residual.enabled) {
+                val start = System.nanoTime()
+                if (near != null) SpatialCleanup.cleanComponents(width, height, score, cleanupFlags,
+                    stage = 1, maxArea = residual.maxComponentArea, near = near,
+                    nearDistance = residual.maxNeighborDistance, candidateScore = residual.minCandidateScore,
+                    minEvidence = residual.minScorePixelRatio, ratioEvidence = true, cancelled = cancelled,
+                    isInk = { QualityAlgorithms.luma(baseComposed(it)) < QualityAlgorithms.INK_LUMA_THRESHOLD })
+                residualMs = (System.nanoTime() - start) / 1_000_000
+            }
+            if (noise.enabled) {
+                val start = System.nanoTime()
+                if (!noise.requireNearAiErased || near != null) SpatialCleanup.cleanComponents(width, height, score, cleanupFlags,
+                    stage = 2, maxArea = noise.maxNoiseArea, near = if (noise.requireNearAiErased) near else null,
+                    nearDistance = noise.maxNeighborDistance, candidateScore = 0f,
+                    minEvidence = noise.minScoreEvidence, ratioEvidence = false, cancelled = cancelled,
+                    isInk = { QualityAlgorithms.luma(baseComposed(it)) < QualityAlgorithms.INK_LUMA_THRESHOLD })
+                noiseMs = (System.nanoTime() - start) / 1_000_000
+            }
+        }
+        residualCleanupMs = residualMs
+        noiseCleanupMs = noiseMs
+        cleanupNeighborhoodMs = nearMs
     }
     private fun baseReplacement(i: Int): Boolean = when (policy.mode) {
         AiOutputMode.MASKED -> score[i] >= policy.handwritingThreshold
@@ -67,14 +110,17 @@ internal class QualityEvaluation(
         (replacementExpanded?.let { it[i] != 0.toByte() } ?: false) ||
             (hardExpanded?.let { it[i] != 0.toByte() } ?: false)
     private fun base(i: Int): Int = QualityAlgorithms.gray(binary[i].toInt() and 255)
-    internal fun composed(i: Int): Int {
-        if (!policy.hasSpatialPostprocessing) return QualityAlgorithms.composePixel(base(i), restored[i], score[i], policy)
+    private fun baseComposed(i: Int): Int {
+        if (!policy.hasMaskExpansion) return QualityAlgorithms.composePixel(base(i), restored[i], score[i], policy)
         return when {
             hard(i) -> QualityAlgorithms.gray(255)
             replacement(i) -> restored[i]
             else -> base(i)
         }
     }
+    internal fun composed(i: Int): Int =
+        if (cleanupFlags?.get(i)?.toInt()?.let { it != 0 } == true) QualityAlgorithms.gray(255) else baseComposed(i)
+    private fun cleaned(i: Int, stage: Int): Boolean = cleanupFlags?.get(i)?.toInt() == stage
     private fun ink(i: Int): Boolean = QualityAlgorithms.luma(composed(i)) < QualityAlgorithms.INK_LUMA_THRESHOLD
     private fun maskPixel(active: Boolean): Int = QualityAlgorithms.gray(if (active) 255 else 0)
     internal fun pixel(kind: QualityImage, i: Int): Int = when (kind) {
@@ -89,6 +135,8 @@ internal class QualityEvaluation(
         QualityImage.ACTUAL_ERASED_MASK -> maskPixel(binary[i] == 0.toByte() && !ink(i))
         QualityImage.ADDED_INK_MASK -> maskPixel(binary[i] != 0.toByte() && ink(i))
         QualityImage.EFFECTIVE_MASK -> maskPixel(replacement(i) || hard(i))
+        QualityImage.RESIDUAL_CLEANUP_MASK -> maskPixel(cleaned(i, 1))
+        QualityImage.NOISE_CLEANUP_MASK -> maskPixel(cleaned(i, 2))
     }
 
     fun render(kind: QualityImage, maxEdge: Int): Bitmap {
@@ -116,6 +164,7 @@ internal class QualityEvaluation(
         val start = System.nanoTime()
         var original = 0L; var remaining = 0L; var erased = 0L; var added = 0L
         var threshold = 0L; var replace = 0L; var hardCount = 0L; var expandedCount = 0L
+        var residualCount = 0L; var noiseCount = 0L
         for (y in 0 until height) {
             checkCancelled()
             for (i in y * width until (y + 1) * width) {
@@ -129,16 +178,21 @@ internal class QualityEvaluation(
                 if (replacement(i)) replace++
                 if (hard(i)) hardCount++
                 if (expanded(i)) expandedCount++
+                if (cleaned(i, 1)) residualCount++
+                if (cleaned(i, 2)) noiseCount++
             }
         }
         return QualityStatistics(original, remaining, erased, added, buildMap {
             put(QualityImage.THRESHOLD_MASK, threshold)
             if (policy.mode == AiOutputMode.MASKED || policy.mode == AiOutputMode.HYBRID) put(QualityImage.REPLACEMENT_MASK, replace)
             if (policy.mode == AiOutputMode.HARD_ERASE || policy.mode == AiOutputMode.HYBRID) put(QualityImage.HARD_ERASE_MASK, hardCount)
-            if (policy.hasSpatialPostprocessing) put(QualityImage.EXPANDED_MASK, expandedCount)
+            if (policy.hasMaskExpansion) put(QualityImage.EXPANDED_MASK, expandedCount)
+            if (policy.residualCleanup.enabled) put(QualityImage.RESIDUAL_CLEANUP_MASK, residualCount)
+            if (policy.noiseCleanup.enabled) put(QualityImage.NOISE_CLEANUP_MASK, noiseCount)
             put(QualityImage.ACTUAL_ERASED_MASK, erased)
             put(QualityImage.ADDED_INK_MASK, added)
-        }, expansionMs, (System.nanoTime() - start) / 1_000_000, compositionMs)
+        }, expansionMs, (System.nanoTime() - start) / 1_000_000, compositionMs,
+            residualCleanupMs, noiseCleanupMs, cleanupNeighborhoodMs)
     }
 }
 
