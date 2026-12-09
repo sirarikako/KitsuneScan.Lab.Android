@@ -663,7 +663,7 @@ class AndroidRestorationEngine internal constructor(
             val scaled = InferenceScaleAdapter.resize(source, plan, profile.interpolation)
             val scaleMs = SystemClock.elapsedRealtime() - scaleStart
             val captureDiagnostics = onDiagnostics != null
-            val captureArtifacts = onArtifacts != null || composition.mode == AiOutputMode.MASKED
+            val captureArtifacts = onArtifacts != null || composition.requiresArtifacts()
             var transferredScaledToDiagnostics = false
 
             try {
@@ -744,7 +744,7 @@ class AndroidRestorationEngine internal constructor(
                 var diagRaw: Bitmap? = null
                 try {
                     if (cancelled()) throw CancellationException("已取消")
-                    composedInference = if (composition.mode == AiOutputMode.MASKED) {
+                    composedInference = if (composition.requiresArtifacts()) {
                         checkNotNull(raw.qualityArtifacts).render(QualityImage.COMPOSED, composition, cancelled)
                     } else raw.result
                     protectedInference = ContentProtection.apply(profile.contentProtection, composedInference)
@@ -762,7 +762,7 @@ class AndroidRestorationEngine internal constructor(
                         "${profile.scale}× | ${if (scaled === source) "无插值" else profile.interpolation.name} | " +
                         "窗口 ${profile.window} → $effectiveWindow | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
                     val fullLog = "$scaleReport\n${raw.log}" +
-                        "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold}" +
+                        "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold} · 强制擦白阈值: ${composition.hardEraseThreshold} · AI 扩张: ${composition.expansionMode.name}/${composition.dilationRadius}px (推理网格)/${composition.expansionTarget.name}" +
                         "\n彩笔预擦除: ${quality.color.enabled} · 颜色: ${quality.color.colors.name} · 方法: ${quality.color.method.name} · 强度: ${quality.color.strength} · 扩张: ${quality.color.dilation}px (推理网格)" +
                         (fallback?.let { "\n自动回退原因: $it" } ?: "")
 
