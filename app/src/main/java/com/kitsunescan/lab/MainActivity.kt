@@ -210,7 +210,8 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                 Toggle("水平镜像双次推理", c.mirror, enabled) { v -> vm.updateConfig { it.copy(mirror = v) } }
             }
             Group("05 运行环境", "${vm.backends[c.backendIndex].label} · ${c.threads}线程", false) {
-                Choice("推理后端", c.backendIndex, vm.backends.mapIndexed { i, b -> i to b.label }, enabled) { v -> vm.updateConfig { it.copy(backendIndex = v) } }
+                Choice("推理后端", c.backendIndex, vm.backends.mapIndexed { i, b -> i to b.label }, enabled, vm::selectBackend)
+                vm.unavailableSavedBackend?.let { Text("上次后端 $it 不可用，请明确重新选择后端", color = MaterialTheme.colorScheme.error) }
                 Toggle("严格禁止 CPU 回退（加速后端）", c.strict, enabled) { v -> vm.updateConfig { it.copy(strict = v) } }
                 Choice("CPU / XNNPACK 线程", c.threads, listOf(1, 2, 4, 6, 8).map { it to "$it" }, enabled) { v -> vm.updateConfig { it.copy(threads = v) } }
                 Choice("融合实现（同模型同规则）", c.blendIndex, BlendMode.entries.map { it.ordinal to it.label }, enabled) { v -> vm.updateConfig { it.copy(blendIndex = v) } }
@@ -221,6 +222,7 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
         }
         Text("本次合成：${if (vm.modeIndex == 0) "FULL" else "MASKED"} / ${String.format(Locale.ROOT, "%.2f", vm.thresholdStep / 20f)} · 自动记忆", style = MaterialTheme.typography.bodySmall)
         TextButton(enabled = enabled, onClick = { confirmReset = true }) { Text("恢复默认参数") }
+        vm.unavailableSavedBackend?.let { Text("上次后端 $it 不可用，请在运行环境重新选择。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (vm.grid?.valid == false) Text("推理尺寸超过1200万像素，请调整图像尺寸组。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.canClear && !vm.hasCache) OutlinedButton(onClick = vm::clearResult) { Text("清理结果") }
@@ -414,7 +416,7 @@ private fun DiagnosticPage(vm: LabViewModel, export: () -> Unit) {
         Text("环境检测", style = MaterialTheme.typography.titleLarge)
         SelectionContainer { Text(vm.environment) }
         Text("所选后端：${vm.backends[vm.config.backendIndex].label}")
-        OutlinedButton(enabled = vm.available, onClick = vm::probe) { Text("测试所选后端（无需照片或模型）") }
+        OutlinedButton(enabled = vm.available && vm.unavailableSavedBackend == null, onClick = vm::probe) { Text("测试所选后端（无需照片或模型）") }
         OutlinedButton(enabled = vm.available, onClick = vm::releaseModelSession) { Text("释放模型 Session") }
         HorizontalDivider()
         Text("运行概要与中间产物", style = MaterialTheme.typography.titleMedium)

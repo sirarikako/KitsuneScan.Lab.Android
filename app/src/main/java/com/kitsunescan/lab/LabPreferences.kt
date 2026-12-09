@@ -44,7 +44,7 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
     fun missingBackend(backends: List<Backend>): String? =
         read().optString("backend").takeIf { it.isNotEmpty() && backends.none { backend -> backend.name == it } }
 
-    fun save(c: LabConfig, backends: List<Backend>) {
+    fun save(c: LabConfig, backends: List<Backend>, unavailableBackend: String? = null) {
         val old = read()
         val j = JSONObject().apply {
             put("importTile", c.importTile)
@@ -60,7 +60,7 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
             put("colorMethod", InkDetection.entries[c.colorMethodIndex].name)
             put("colorStrength", c.colorStrength)
             put("colorDilation", c.colorDilation)
-            put("backend", backends[c.backendIndex].name)
+            put("backend", unavailableBackend ?: backends[c.backendIndex].name)
             put("strict", c.strict)
             put("blend", BlendMode.entries[c.blendIndex].name)
             put("sampleEvery", c.sampleEvery)

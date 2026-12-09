@@ -147,6 +147,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     var centerY by mutableStateOf(0.5f)
         private set
 
+    var unavailableSavedBackend by mutableStateOf<String?>(null)
+        private set
     val backends: List<Backend>
     val environment: String
     init {
@@ -158,6 +160,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             (dsp?.let { "\nDSP 路径设置失败: ${it.message}" } ?: "")
         config = savedOptions.load(backends)
         val missing = savedOptions.missingBackend(backends)
+        unavailableSavedBackend = missing
         val previousHash = preferences.getString("modelHash", null)
         val previousTile = preferences.getInt("modelTile", 512)
         val note = missing?.let { "上次后端 $it 当前不可用，请确认当前后端；" }.orEmpty()
@@ -207,7 +210,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     val grid: LabGrid? get() = sourceSize?.let { (w, h) ->
         labGrid(w, h, config.maxEdge, ProcessingProfile.SUPPORTED_SCALES[config.scaleIndex])
     }
-    val canRun get() = editable && loadedModelTile != null && sourceSize != null && grid?.valid == true
+    val canRun get() = editable && unavailableSavedBackend == null && loadedModelTile != null && sourceSize != null && grid?.valid == true
     val canAdjust get() = !busy && hasCache && !destroyed
     val comparisonNames = listOf(
         "二值模型输入 / 当前合成结果", "二值模型输入 / AI 原始结果",
@@ -230,12 +233,19 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     fun updateConfig(change: (LabConfig) -> LabConfig) {
         if (editable) {
             config = change(config)
-            savedOptions.save(config, backends)
+            savedOptions.save(config, backends, unavailableSavedBackend)
         }
+    }
+    fun selectBackend(index: Int) {
+        if (!editable || index !in backends.indices) return
+        config = config.copy(backendIndex = index)
+        unavailableSavedBackend = null
+        savedOptions.save(config, backends)
     }
     fun resetOptions() {
         if (!editable) return
         config = LabConfig().copy(importTile = loadedModelTile ?: 512)
+        unavailableSavedBackend = null
         modeIndex = 0; thresholdStep = 10; compareIndex = 0
         savedOptions.save(config, backends)
         savedOptions.saveComposition(modeIndex, thresholdStep)
@@ -631,7 +641,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun probe() {
-        if (!available) return
+        if (!available || unavailableSavedBackend != null) return
         val selected = backends[config.backendIndex]
         val cores = config.threads
         controls(true, false)
