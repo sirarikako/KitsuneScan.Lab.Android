@@ -126,21 +126,22 @@ internal object SpatialCleanup {
             var evidence = 0
             var sum = 0.0
             var close = near == null
-            fun discover(i: Int) {
-                if (area < maxArea) {
-                    small[area] = i
-                    if (score[i] >= candidateScore) evidence++
-                    sum += score[i].toDouble()
-                    val d = near?.get(i)?.toInt() ?: 0
-                    if (d in 1..(nearDistance+1)) close = true
-                }
-                area++
-            }
             visited[root] = 9
-            discover(root)
             var current = root
+            var entering = true
             while (true) {
                 if ((operations++ and 1023) == 0) check(cancelled)
+                if (entering) {
+                    if (area < maxArea) {
+                        small[area] = current
+                        if (score[current] >= candidateScore) evidence++
+                        sum += score[current].toDouble()
+                        val d = if (near != null) near[current].toInt() else 0
+                        if (d in 1..(nearDistance+1)) close = true
+                    }
+                    area++
+                    entering = false
+                }
                 val x = current % width
                 val y = current / width
                 var advanced = false
@@ -151,8 +152,8 @@ internal object SpatialCleanup {
                     if (!eligible(n)) continue
                     // The reverse direction is 7-d with this symmetric ordering.
                     visited[n] = (8-d).toByte()
-                    discover(n)
                     current = n
+                    entering = true
                     advanced = true
                     break
                 }

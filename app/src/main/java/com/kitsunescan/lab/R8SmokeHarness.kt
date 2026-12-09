@@ -33,7 +33,9 @@ object R8SmokeHarness {
             try {
                 engine.releaseSession()
                 val policy = QualityComposition(AiOutputMode.HYBRID, 0.5f, 0.8f,
-                    AiMaskExpansionMode.MORPHOLOGICAL, 1, AiMaskExpansionTarget.BOTH)
+                    AiMaskExpansionMode.HYSTERESIS_CONNECTED, 1, AiMaskExpansionTarget.BOTH,
+                    residualCleanup = ResidualCleanupOptions(enabled = true),
+                    noiseCleanup = NoiseCleanupOptions(enabled = true))
                 val adjusted = retained.recompose(policy).output
                 try {
                     check(adjusted.bitmap.width == source.width && adjusted.bitmap.height == source.height)

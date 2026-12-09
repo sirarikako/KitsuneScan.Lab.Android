@@ -11,6 +11,34 @@ import kotlin.math.roundToInt
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalRestorationApi::class)
 class P1PostProcessorInstrumentedTest {
+    @Test fun twelveMegapixelP2CombinedEvaluation() {
+        val w = 4000
+        val h = 3000
+        val n = w*h
+        val binary = ByteArray(n) { -1 }
+        val restored = IntArray(n) { -1 }
+        val scores = FloatArray(n)
+        // sparse independent residual / noise components and a raw AI-erased seed
+        for (i in intArrayOf(0, 2, 6, 7)) { binary[i] = 0; scores[i] = 0.3f }
+        for (i in intArrayOf(2, 6, 7)) restored[i] = -16777216
+        scores[0] = 0.9f
+        val policy = QualityComposition(AiOutputMode.MASKED, 0.5f,
+            expansionMode = AiMaskExpansionMode.HYSTERESIS_CONNECTED, connectedMaxDistance = 1,
+            residualCleanup = ResidualCleanupOptions(enabled = true),
+            noiseCleanup = NoiseCleanupOptions(enabled = true, requireNearAiErased = false))
+        val evaluated = QualityEvaluation(binary, restored, scores, w, h, policy, { false })
+        val stats = evaluated.statistics()
+        assertEquals(1L, stats.maskPixels.getValue(QualityImage.RESIDUAL_CLEANUP_MASK))
+        assertEquals(2L, stats.maskPixels.getValue(QualityImage.NOISE_CLEANUP_MASK))
+        assertEquals(4L, stats.actualErasedBlackPixels)
+        for (kind in listOf(QualityImage.COMPOSED, QualityImage.RESIDUAL_CLEANUP_MASK, QualityImage.NOISE_CLEANUP_MASK)) {
+            val bitmap = evaluated.render(kind, 0)
+            try { assertEquals(w, bitmap.width); assertEquals(h, bitmap.height) }
+            finally { bitmap.recycle() }
+            assertTrue(bitmap.isRecycled)
+        }
+    }
+
     @Test fun ellipticalExpansionMatchesIndependentGridReference() {
         val w = 1031
         val h = 19

@@ -11,6 +11,27 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LabPreferencesTest {
+    @Test fun p2SettingsRoundTripAndOldDefaults() {
+        val prefs = InstrumentationRegistry.getInstrumentation().targetContext
+            .getSharedPreferences("lab-p2-prefs-test", Context.MODE_PRIVATE)
+        prefs.edit().clear().putString("labCompositionV2", "{\"mode\":\"MASKED\",\"thresholdStep\":7}").commit()
+        try {
+            val store = LabPreferences(prefs)
+            assertEquals(QualityComposition(AiOutputMode.MASKED, 0.35f), store.composition())
+            val policy = QualityComposition(AiOutputMode.HYBRID, 0.4f, 0.7f,
+                AiMaskExpansionMode.HYSTERESIS_CONNECTED, 3, AiMaskExpansionTarget.BOTH,
+                0.73f, 0.22f, 7, false,
+                ResidualCleanupOptions(true, 0.28f, 5, 1234, 0.67f),
+                NoiseCleanupOptions(true, 31, 0.23f, false, 9))
+            store.saveComposition(policy)
+            store.saveComparison(LabComparison.INPUT_NOISE.ordinal)
+            assertEquals(policy, LabPreferences(prefs).composition())
+            assertEquals(LabComparison.INPUT_NOISE.ordinal, LabPreferences(prefs).comparison())
+            store.saveComposition(QualityComposition())
+            assertEquals(QualityComposition(), store.composition())
+        } finally { prefs.edit().clear().commit() }
+    }
+
     @Test
     fun migratesLegacyAndRoundTripsAllP1Parameters() {
         val prefs = InstrumentationRegistry.getInstrumentation().targetContext
