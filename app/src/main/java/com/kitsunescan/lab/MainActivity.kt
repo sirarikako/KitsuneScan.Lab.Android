@@ -368,7 +368,8 @@ class MainActivity : Activity() {
         busy = value
         val available = !value && !draggingThreshold
         modelButton.isEnabled = available; encryptedButton.isEnabled = available; imageButton.isEnabled = available
-        runButton.isEnabled = available && model != null && loadedModelTile != null && image != null && refreshSizeSummary()
+        val validSize = refreshSizeSummary()
+        runButton.isEnabled = available && model != null && loadedModelTile != null && image != null && validSize
         repeatButton.isEnabled = runButton.isEnabled
         val pending = retained != null && mode.selectedItemPosition >= 0 && selectedComposition() != composition
         cancelButton.isEnabled = value; saveButton.isEnabled = available && !pending && output != null; probeButton.isEnabled = available
