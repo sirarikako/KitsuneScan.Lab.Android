@@ -29,6 +29,8 @@ class MainActivity : Activity() {
     private var modelHash = ""
     private var loadedModelTile: Int? = null
     private lateinit var modelTileSummary: TextView
+    private lateinit var sizeSummary: TextView
+    private var sourceSize: Pair<Int, Int>? = null
     private var image: Uri? = null
     private var currentBaseBitmap: Bitmap? = null
     private var output: RestorationOutput? = null
@@ -167,6 +169,15 @@ class MainActivity : Activity() {
         text("基础图像最长边（仅 Lab 解码阶段）"); edge = spinner(listOf("原始", "2400", "1600", "1200"), 0)
         text("推理放大倍率（输出强制还原至基础图尺寸）"); scale = spinner(listOf("原始 (1×)", "1.5×", "2×", "2.5×"), 0)
         text("放大/还原插值"); interpolation = spinner(listOf("Bicubic", "Lanczos4"), 0)
+        sizeSummary = text("请选择图片以计算尺寸")
+        val sizeListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                if (::runButton.isInitialized && ::status.isInitialized) controls(busy) else refreshSizeSummary()
+            }
+        }
+        edge.onItemSelectedListener = sizeListener
+        scale.onItemSelectedListener = sizeListener
         text("03 图像预处理")
         scaleWindow = CheckBox(this).apply { text = "高斯窗口随放大倍率调整"; layout.addView(this) }
         text("高斯局部窗口（11–151 奇数）"); window = number("101")
@@ -357,7 +368,7 @@ class MainActivity : Activity() {
         busy = value
         val available = !value && !draggingThreshold
         modelButton.isEnabled = available; encryptedButton.isEnabled = available; imageButton.isEnabled = available
-        runButton.isEnabled = available && model != null && image != null
+        runButton.isEnabled = available && model != null && loadedModelTile != null && image != null && refreshSizeSummary()
         repeatButton.isEnabled = runButton.isEnabled
         val pending = retained != null && mode.selectedItemPosition >= 0 && selectedComposition() != composition
         cancelButton.isEnabled = value; saveButton.isEnabled = available && !pending && output != null; probeButton.isEnabled = available
@@ -375,6 +386,20 @@ class MainActivity : Activity() {
         mode.isEnabled = available
         compare.isEnabled = !value
         refreshThreshold()
+    }
+
+    private fun refreshSizeSummary(): Boolean {
+        val size = sourceSize ?: run { sizeSummary.text = "请选择图片以计算尺寸"; return false }
+        val (w, h) = size
+        val maxEdge = edge.selectedItem?.toString()?.toIntOrNull() ?: 0
+        val factor = ProcessingProfile.SUPPORTED_SCALES[scale.selectedItemPosition.coerceAtLeast(0)]
+        val (bw, bh) = decodeTargetSize(w, h, maxEdge)
+        val iw = (bw * factor).roundToInt()
+        val ih = (bh * factor).roundToInt()
+        val valid = iw.toLong() * ih <= OutputGrid.MAX_INFERENCE_PIXELS
+        sizeSummary.text = "原图 ${w}×${h} · 基础/输出 ${bw}×${bh}\n推理 ${iw}×${ih}" +
+            if (valid) "" else " · 超过1200万像素，请降低倍率或基础最长边"
+        return valid
     }
 
     private fun selectedComposition() = QualityComposition(
@@ -594,8 +619,27 @@ class MainActivity : Activity() {
             2 -> {
                 clearRunArtifacts()
                 image = uri
-                status.text = "图片已选择"
-                controls(false)
+                sourceSize = null
+                status.text = "读取图片尺寸…"
+                controls(true); cancelButton.isEnabled = false
+                executor.execute {
+                    val measured = runCatching {
+                        var size: Pair<Int, Int>? = null
+                        val tiny = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+                            size = info.size.width to info.size.height
+                            decoder.setTargetSize(1, 1)
+                        }
+                        tiny.recycle()
+                        checkNotNull(size)
+                    }
+                    runOnUiThread {
+                        if (destroyed) return@runOnUiThread
+                        sourceSize = measured.getOrNull()
+                        status.text = measured.fold({ "图片已选择" }, { "读取图片尺寸失败：${it.message}" })
+                        refreshSizeSummary()
+                        controls(false)
+                    }
+                }
             }
             5 -> {
                 val snapshot = diagnosticExport ?: return
