@@ -1,981 +1,419 @@
+@file:OptIn(com.kitsunescan.restoration.ExperimentalRestorationApi::class)
 package com.kitsunescan.lab
 
-import android.app.Activity
-import android.app.AlertDialog
-import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Bundle
-import android.view.View
-import android.widget.*
-import com.kitsunescan.lab.tools.*
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
+import com.kitsunescan.lab.tools.RepeatBenchmark
 import com.kitsunescan.restoration.*
-import java.io.File
-import java.util.concurrent.CancellationException
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import java.util.Locale
 
-@OptIn(ExperimentalRestorationApi::class)
-class MainActivity : Activity() {
-    private val executor = Executors.newSingleThreadExecutor()
-    private val cancelled = AtomicBoolean(false)
-    private val restorationEngine = AndroidRestorationEngine()
-    private var busy = false
-    private var model: File? = null
-    private var modelHash = ""
-    private var loadedModelTile: Int? = null
-    private lateinit var modelTileSummary: TextView
-    private lateinit var sizeSummary: TextView
-    private var sourceSize: Pair<Int, Int>? = null
-    private var image: Uri? = null
-    private var currentBaseBitmap: Bitmap? = null
-    private var output: RestorationOutput? = null
-    private var diagnostics: RestorationDiagnostics? = null
-    private var diagnosticExport: DiagnosticExport? = null
-    private var retained: RecomposableRestoration? = null
-    private var composition = QualityComposition()
-    private var runParameters: org.json.JSONObject? = null
-    private var comparisonPreviews: Map<String, Bitmap> = emptyMap()
-    private var composedPreview: Bitmap? = null
-    private var maskPreview: Bitmap? = null
-    private var destroyed = false
-    private lateinit var mirror: CheckBox
-    private lateinit var colorEnabled: CheckBox
-    private lateinit var colorColors: Spinner
-    private lateinit var colorMethod: Spinner
-    private lateinit var colorStrength: SeekBar
-    private lateinit var colorDilation: Spinner
-    private lateinit var mode: Spinner
-    private lateinit var threshold: SeekBar
-    private lateinit var thresholdLabel: TextView
-    private lateinit var compare: Spinner
-    private lateinit var comparisonLabel: TextView
-    private lateinit var comparisonLeft: ImageView
-    private lateinit var comparisonRight: ImageView
-    private lateinit var comparisonZoomBar: SeekBar
-    private var zoom = 1f
-    private var centerX = 0.5f
-    private var centerY = 0.5f
-    private lateinit var clearButton: Button
-    private var draggingThreshold = false
-    private val previewGeneration = java.util.concurrent.atomic.AtomicLong()
-    private var previewRunning = false
-    private var transientPreview: Pair<Bitmap, Bitmap>? = null
-    private val adjustment = Runnable { applyComposition() }
-    private val dragAdjustment = Runnable { requestDragPreview() }
-    private lateinit var status: TextView
-    private lateinit var originalView: ImageView
-    private lateinit var resultView: ImageView
-    private lateinit var modelButton: Button
-    private lateinit var encryptedButton: Button
-    private lateinit var imageButton: Button
-    private lateinit var runButton: Button
-    private lateinit var repeatButton: Button
-    private lateinit var cancelButton: Button
-    private lateinit var saveButton: Button
-    private lateinit var exportButton: Button
-    private lateinit var tile: Spinner
-    private lateinit var edge: Spinner
-    private lateinit var scale: Spinner
-    private lateinit var interpolation: Spinner
-    private lateinit var scaleWindow: CheckBox
-    private lateinit var window: EditText
-    private lateinit var offset: EditText
-    private lateinit var threads: Spinner
-    private lateinit var backend: Spinner
-    private lateinit var strict: CheckBox
-    private lateinit var blend: Spinner
-    private lateinit var samples: Spinner
-    private lateinit var reuseSession: CheckBox
-    private lateinit var releaseSession: Button
-    private lateinit var probeButton: Button
-    private var lastReport = ""
-    private var backends = listOf(Backend.CPU, Backend.XNNPACK)
+class MainActivity : ComponentActivity() {
+    internal lateinit var lab: LabViewModel
+        private set
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        lab = ViewModelProvider(this)[LabViewModel::class.java]
+        setContent { MaterialTheme { LabWorkspace(lab) } }
+    }
+
+    override fun onStop() {
+        lab.finishThreshold()
+        super.onStop()
+    }
 
     companion object {
-        // Lab-only decode downsampling helper; :engine-android never performs maxEdge pre-downscaling.
-        internal fun decodeTargetSize(width: Int, height: Int, maxEdge: Int): Pair<Int, Int> {
-            require(width > 0 && height > 0 && maxEdge >= 0)
-            val ratio = if (maxEdge > 0) min(1.0, maxEdge.toDouble() / max(width, height)) else 1.0
-            return max(1, (width * ratio).roundToInt()) to max(1, (height * ratio).roundToInt())
-        }
+        internal fun decodeTargetSize(width: Int, height: Int, maxEdge: Int): Pair<Int, Int> =
+            labGrid(width, height, maxEdge, 1.0).let { it.baseWidth to it.baseHeight }
     }
+}
 
-    private fun clearRunArtifacts() {
-        threshold.removeCallbacks(adjustment)
-        threshold.removeCallbacks(dragAdjustment)
-        previewGeneration.incrementAndGet()
-        draggingThreshold = false
-        originalView.setImageDrawable(null)
-        resultView.setImageDrawable(null)
-        comparisonLeft.setImageDrawable(null)
-        comparisonRight.setImageDrawable(null)
-        zoom = 1f
-        centerX = 0.5f
-        centerY = 0.5f
-        comparisonZoomBar.progress = 0
-        comparisonLabel.text = ""
-        val initialBitmap = retained?.initialOutput?.bitmap
-        retained?.close()
-        retained = null
-        transientPreview?.let { it.first.recycle(); it.second.recycle() }
-        transientPreview = null
-        comparisonPreviews.values.forEach { it.recycle() }
-        comparisonPreviews = emptyMap()
-        composedPreview?.recycle()
-        maskPreview?.recycle()
-        composedPreview = null
-        maskPreview = null
-        runParameters = null
-        val prevOut = output
-        val prevDiag = diagnostics
-        val prevBase = currentBaseBitmap
-        output = null
-        diagnostics = null
-        diagnosticExport = null
-        currentBaseBitmap = null
-        prevDiag?.dispose()
-        listOfNotNull(prevOut?.bitmap, initialBitmap).distinct().forEach {
-            if (!it.isRecycled) it.recycle()
-        }
-        if (prevBase != null && !prevBase.isRecycled) prevBase.recycle()
+@Composable
+private fun LabWorkspace(vm: LabViewModel) {
+    val image = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::selectImage) }
+    val model = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importModel(it, null) } }
+    var encryptedUri by remember { mutableStateOf<Uri?>(null) }
+    var password by remember { mutableStateOf("") }
+    val encrypted = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> encryptedUri = uri; password = "" }
+    val png = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri -> uri?.let(vm::savePng) }
+    val zip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> uri?.let(vm::saveZip) }
+    var confirmZip by rememberSaveable { mutableStateOf(false) }
+    val save = { png.launch("kitsunescan-result.png") }
+    val export = { confirmZip = true }
+    val holder = rememberSaveableStateHolder()
+    BackHandler(enabled = vm.fullscreen || vm.page != 0) {
+        if (vm.fullscreen) vm.showFullscreen(false) else vm.navigate(0)
     }
-
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
-        val scroll = ScrollView(this)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24) }
-        scroll.addView(layout); setContentView(scroll)
-        fun text(s: String) = TextView(this).apply { text = s; textSize = 16f; layout.addView(this) }
-        fun button(s: String, action: () -> Unit) = Button(this).apply { text = s; setOnClickListener { action() }; layout.addView(this) }
-        fun spinner(values: List<String>, index: Int) = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, values)
-            setSelection(index); layout.addView(this)
-        }
-        fun number(s: String) = EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
-        text("STRnet2 Android Lab · V0.2.1 引擎契约与输入网格对齐")
-        text("01 图片与模型")
-        text("待导入模型分块尺寸（256 / 512）")
-        tile = spinner(listOf("256", "512"), 1)
-        modelTileSummary = text("当前模型分块：未加载")
-        modelButton = button("导入 ONNX 模型") { pick(1, "application/octet-stream") }
-        encryptedButton = button("导入加密模型 ZIP") { pick(4, "application/zip") }
-        imageButton = button("选择图片") { pick(2, "image/*") }
-        text("02 图像尺寸")
-        text("基础图像最长边（仅 Lab 解码阶段）"); edge = spinner(listOf("原始", "2400", "1600", "1200"), 0)
-        text("推理放大倍率（输出强制还原至基础图尺寸）"); scale = spinner(listOf("原始 (1×)", "1.5×", "2×", "2.5×"), 0)
-        text("放大/还原插值"); interpolation = spinner(listOf("Bicubic", "Lanczos4"), 0)
-        sizeSummary = text("请选择图片以计算尺寸")
-        val sizeListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                if (::runButton.isInitialized && ::status.isInitialized) controls(busy) else refreshSizeSummary()
-            }
-        }
-        edge.onItemSelectedListener = sizeListener
-        scale.onItemSelectedListener = sizeListener
-        text("03 图像预处理")
-        scaleWindow = CheckBox(this).apply { text = "高斯窗口随放大倍率调整"; layout.addView(this) }
-        text("高斯局部窗口（11–151 奇数）"); window = number("101")
-        text("二值化偏移"); offset = number("10")
-        colorEnabled = CheckBox(this).apply { text = "彩笔预擦除（可能擦除彩色印刷内容）"; layout.addView(this) }
-        text("彩笔颜色"); colorColors = spinner(listOf("红色", "蓝色", "红蓝"), 2)
-        text("彩笔检测方法"); colorMethod = spinner(InkDetection.entries.map { it.name }, InkDetection.COMBINED.ordinal)
-        val strengthLabel = text("彩笔识别强度：50")
-        colorStrength = SeekBar(this).apply {
-            max = 100; progress = 50; layout.addView(this)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { strengthLabel.text = "彩笔识别强度：$value" }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
-            })
-        }
-        text("彩笔掩膜扩张（推理像素）"); colorDilation = spinner(listOf("0", "1", "2", "3"), 0)
-        text("04 AI 推理（分块使用当前已加载模型）")
-        mirror = CheckBox(this).apply { text = "水平镜像双次推理"; layout.addView(this) }
-        val libs = File(applicationInfo.nativeLibraryDir)
-        val dspSetup = runCatching { Backend.configureDspPath(libs.absolutePath) }.exceptionOrNull()
-        backends = Backend.available(libs.absolutePath)
-        text("05 运行环境")
-        text("推理后端（实际执行结果见日志）")
-        backend = spinner(backends.map { it.label }, 0)
-        strict = CheckBox(this).apply { text = "严格禁止 CPU 回退（加速后端）"; layout.addView(this) }
-        text("融合实现（同模型同规则）")
-        blend = spinner(BlendMode.values().map { it.label }, 2)
-        text("内存采样间隔（块）"); samples = spinner(listOf("8", "1"), 0)
-        reuseSession = CheckBox(this).apply { text = "复用已验证模型 Session"; isChecked = true; layout.addView(this) }
-        releaseSession = button("释放模型 Session") { releaseModelSession() }
-        text("CPU / XNNPACK 线程"); threads = spinner(listOf("1", "2", "4", "6", "8"), 2)
-        text("QNN 库: GPU=${File(libs, "libQnnGpu.so").isFile} / HTP=${File(libs, "libQnnHtp.so").isFile}")
-        text("ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}" + (dspSetup?.let { "\nDSP 路径设置失败: ${it.message}" } ?: ""))
-        probeButton = button("测试所选后端（无需照片或模型）") { probe() }
-        runButton = button("开始处理") { start() }
-        repeatButton = button("连续10轮测试（同图，首轮冷启动）") { start(10) }
-        cancelButton = button("取消（分块边界）") { cancelled.set(true) }
-        clearButton = button("清理结果 / 修改推理参数") {
-            clearRunArtifacts()
-            status.text = "结果已清理；可修改推理参数"
-            controls(false)
-        }
-        text("结果合成（推理后可直接调整）")
-        mode = spinner(listOf("完整修复 FULL", "掩膜修复 MASKED"), 0)
-        thresholdLabel = text("手写分数阈值：0.50（FULL 不生效）")
-        threshold = SeekBar(this).apply { max = 20; progress = 10; layout.addView(this) }
-        saveButton = button("保存结果 PNG（输入尺寸）") {
-            if (output != null) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                type = "image/png"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_TITLE, "kitsunescan-result.png")
-            }, 3)
-        }
-        exportButton = button("导出画质实验 ZIP") {
-            if (diagnosticExport != null) AlertDialog.Builder(this)
-                .setTitle("导出画质实验数据")
-                .setMessage("ZIP 包含原始试卷（含手写）、推理尺度模型输入、推理尺度 AI 结果、手写分数和运行参数。仅保存到你选择的位置，不自动上传。分享前请确认隐私。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("选择保存位置") { _, _ ->
-                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        type = "application/zip"; addCategory(Intent.CATEGORY_OPENABLE)
-                        putExtra(Intent.EXTRA_TITLE, "kitsunescan-quality.zip")
-                    }, 5)
-                }.show()
-        }
-        status = text("未选择模型及图片。无网络权限。").apply { setTextIsSelectable(true) }
-        button("复制最近诊断日志") {
-            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("KitsuneScan Lab", lastReport.ifBlank { status.text.toString() }))
-            Toast.makeText(this, "已复制诊断", Toast.LENGTH_SHORT).show()
-        }
-        text("原图（输入尺寸）")
-        originalView = ImageView(this).apply { adjustViewBounds = true; maxHeight = 800; layout.addView(this) }
-        text("结果（输入尺寸）/ 推理尺度诊断")
-        resultView = ImageView(this).apply { adjustViewBounds = true; maxHeight = 800; layout.addView(this) }
-        text("推理网格对比（左右同一坐标范围）")
-        compare = spinner(listOf("二值模型输入 / AI 原始结果", "二值模型输入 / 当前合成结果", "AI 原始结果 / 当前合成结果", "彩色原图 / 彩笔预擦除", "手写分数 / 阈值掩膜", "彩笔检测掩膜 / 彩笔预擦除"), 0)
-        comparisonLabel = text("")
-        val pair = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layout.addView(this) }
-        fun compareView() = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.MATRIX
-            pair.addView(this, LinearLayout.LayoutParams(0, (300 * resources.displayMetrics.density).toInt(), 1f))
-        }
-        comparisonLeft = compareView()
-        comparisonRight = compareView()
-        val zoomLabel = text("同步缩放：1×；拖动任一对比图同步平移")
-        comparisonZoomBar = SeekBar(this).apply {
-            max = 6; progress = 0; layout.addView(this)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    zoom = 1f + value * 0.5f
-                    zoomLabel.text = "同步缩放：${zoom}×；拖动任一对比图同步平移"
-                    updateComparisonMatrices()
+    Scaffold(
+        topBar = {
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("KitsuneScan Lab", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    if (vm.fullscreen) TextButton(onClick = { vm.showFullscreen(false) }) { Text("退出全屏") }
+                    if (vm.cancellable) TextButton(onClick = vm::cancel) { Text("取消") }
                 }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
-            })
-        }
-        for (view in listOf(comparisonLeft, comparisonRight)) {
-            view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateComparisonMatrices() }
-            var lastX = 0f
-            var lastY = 0f
-            view.setOnTouchListener { v, event ->
-                val drawable = view.drawable ?: return@setOnTouchListener false
-                if (zoom <= 1f) return@setOnTouchListener false
-                when (event.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        lastX = event.x; lastY = event.y
-                        v.parent.requestDisallowInterceptTouchEvent(true)
-                        true
-                    }
-                    android.view.MotionEvent.ACTION_MOVE -> {
-                        val dw = drawable.intrinsicWidth.toFloat()
-                        val dh = drawable.intrinsicHeight.toFloat()
-                        val factor = min(view.width / dw, view.height / dh) * zoom
-                        if (factor > 0f) {
-                            centerX = ComparisonPan.clampCenter(centerX - (event.x-lastX)/(dw*factor), view.width.toFloat(), dw*factor)
-                            centerY = ComparisonPan.clampCenter(centerY - (event.y-lastY)/(dh*factor), view.height.toFloat(), dh*factor)
-                            updateComparisonMatrices()
-                        }
-                        lastX = event.x; lastY = event.y
-                        true
-                    }
-                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                        v.parent.requestDisallowInterceptTouchEvent(false)
-                        v.performClick(); true
-                    }
-                    else -> true
+                if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(vm.status.lineSequence().firstOrNull().orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            }
+        },
+        bottomBar = {
+            if (!vm.fullscreen) NavigationBar {
+                listOf("处理", "结果", "实验", "诊断").forEachIndexed { i, title ->
+                    NavigationBarItem(selected = vm.page == i, onClick = { vm.navigate(i) },
+                        icon = { Text(listOf("⚙", "▧", "◇", "≡")[i]) }, label = { Text(title) })
                 }
             }
         }
-        compare.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { refreshComparison() }
-        }
-        colorEnabled.setOnCheckedChangeListener { _, _ -> if (!busy) controls(false) }
-        mode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                refreshThreshold()
-                if (!busy) applyComposition()
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            if (vm.fullscreen) ResultPage(vm, save, export)
+            else holder.SaveableStateProvider(vm.page) {
+                when (vm.page) {
+                    0 -> ProcessingPage(vm, { image.launch(arrayOf("image/*")) }, { model.launch(arrayOf("*/*")) }, { encrypted.launch(arrayOf("*/*")) })
+                    1 -> ResultPage(vm, save, export)
+                    2 -> ExperimentPage(vm)
+                    3 -> DiagnosticPage(vm, export)
+                }
             }
         }
-        threshold.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                refreshThreshold()
-                if (fromUser && !busy && retained != null) {
-                    threshold.removeCallbacks(adjustment)
-                    saveButton.isEnabled = false
-                    exportButton.isEnabled = false
-                    if (draggingThreshold) {
-                        previewGeneration.incrementAndGet()
-                        threshold.removeCallbacks(dragAdjustment)
-                        threshold.postDelayed(dragAdjustment, 70)
-                    } else {
-                        // Keyboard/accessibility changes have no touch-stop callback.
-                        threshold.postDelayed(adjustment, 180)
+    }
+    encryptedUri?.let { uri ->
+        AlertDialog(onDismissRequest = { encryptedUri = null; password = "" },
+            title = { Text("模型包密码（本地解密）") },
+            text = { OutlinedTextField(password, { password = it }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), label = { Text("密码") }) },
+            confirmButton = { TextButton(onClick = {
+                val chars = password.toCharArray()
+                password = ""; encryptedUri = null
+                vm.importModel(uri, chars)
+            }) { Text("导入") } },
+            dismissButton = { TextButton(onClick = { encryptedUri = null; password = "" }) { Text("取消") } })
+    }
+    if (confirmZip) AlertDialog(onDismissRequest = { confirmZip = false },
+        title = { Text("导出画质实验数据") },
+        text = { Text("ZIP 包含原始文档（含手写）、模型输入、AI 结果、分数图及运行参数。仅保存到你选择的位置，不自动上传。分享前请确认隐私。") },
+        confirmButton = { TextButton(enabled = vm.canExport, onClick = { confirmZip = false; zip.launch("kitsunescan-quality.zip") }) { Text("选择保存位置") } },
+        dismissButton = { TextButton(onClick = { confirmZip = false }) { Text("取消") } })
+}
+
+@Composable
+private fun ProcessingPage(vm: LabViewModel, openImage: () -> Unit, openModel: () -> Unit, openEncrypted: () -> Unit) {
+    val c = vm.config
+    val enabled = vm.editable
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (vm.hasCache) Card {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("当前推理结果已保留", style = MaterialTheme.typography.titleMedium)
+                    Text("推理参数已锁定；可比较和调整合成，或清理结果后修改。")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { vm.navigate(1) }) { Text("查看结果") }
+                        OutlinedButton(enabled = vm.canClear, onClick = vm::clearResult) { Text("清理并修改") }
                     }
                 }
             }
-            override fun onStartTrackingTouch(bar: SeekBar?) {
-                if (busy || retained == null) return
-                draggingThreshold = true
-                threshold.removeCallbacks(adjustment)
-                controls(false)
-                status.text = "阈值预览（松手后生成完整结果）"
+            Group("01 图片与模型", "STRnet2 · " + (vm.loadedModelTile?.let { "$it 分块" } ?: "未加载"), true) {
+                OutlinedButton(enabled = enabled, onClick = openImage, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (vm.sourceSize == null) "选择图片" else "更换图片")
+                }
+                vm.sourceSize?.let { Text("原图 ${it.first} × ${it.second}") }
+                Text("当前模型分块：${vm.loadedModelTile ?: "未加载"}")
+                if (vm.modelHash.isNotBlank()) Text("SHA256：${vm.modelHash.take(12)}…", style = MaterialTheme.typography.bodySmall)
+                Choice("待导入模型分块", c.importTile, listOf(256 to "256", 512 to "512"), enabled) { v -> vm.updateConfig { it.copy(importTile = v) } }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = enabled, onClick = openModel, modifier = Modifier.weight(1f)) { Text("导入 ONNX") }
+                    OutlinedButton(enabled = enabled, onClick = openEncrypted, modifier = Modifier.weight(1f)) { Text("导入加密 ZIP") }
+                }
+                Text("执行使用已加载模型的分块尺寸，导入时验证待导入尺寸。", style = MaterialTheme.typography.bodySmall)
             }
-            override fun onStopTrackingTouch(bar: SeekBar?) {
-                draggingThreshold = false
-                threshold.removeCallbacks(adjustment)
-                threshold.removeCallbacks(dragAdjustment)
-                previewGeneration.incrementAndGet()
-                if (!busy) applyComposition()
+            Group("02 图像尺寸", "${if (c.maxEdge == 0) "原始" else c.maxEdge} · ${ProcessingProfile.SUPPORTED_SCALES[c.scaleIndex]}×", false) {
+                Choice("基础图像最长边", c.maxEdge, listOf(0 to "原始", 2400 to "2400", 1600 to "1600", 1200 to "1200"), enabled) { v -> vm.updateConfig { it.copy(maxEdge = v) } }
+                Choice("推理放大倍率", c.scaleIndex, ProcessingProfile.SUPPORTED_SCALES.mapIndexed { i, f -> i to "$f×" }, enabled) { v -> vm.updateConfig { it.copy(scaleIndex = v) } }
+                if (c.scaleIndex != 0) Choice("放大 / 还原插值", c.interpolationIndex, listOf(0 to "Bicubic", 1 to "Lanczos4"), enabled) { v -> vm.updateConfig { it.copy(interpolationIndex = v) } }
+                vm.grid?.let { g ->
+                    Text("原图：${g.sourceWidth} × ${g.sourceHeight}")
+                    Text("基础 / 最终输出：${g.baseWidth} × ${g.baseHeight}")
+                    Text("推理：${g.inferenceWidth} × ${g.inferenceHeight} · ${String.format(Locale.ROOT, "%.2f", g.pixels / 1_000_000.0)} MP")
+                    if (!g.valid) Text("超过1200万像素，请降低倍率或基础最长边", color = MaterialTheme.colorScheme.error)
+                } ?: Text("选择图片后显示尺寸与像素上限。")
             }
-        })
-        val existing = File(cacheDir, "strnet2.onnx")
-        val previousHash = getPreferences(MODE_PRIVATE).getString("modelHash", null)
-        if (existing.isFile && previousHash != null) {
-            model = existing; modelHash = previousHash
-            val previousTile = getPreferences(MODE_PRIVATE).getInt("modelTile", 512)
-            loadedModelTile = previousTile
-            tile.setSelection(if (previousTile == 256) 0 else 1)
-            status.text = "已恢复上次模型 SHA256: $previousHash"
-        }
-        controls(false)
-    }
-
-    private fun controls(value: Boolean) {
-        busy = value
-        val available = !value && !draggingThreshold
-        modelButton.isEnabled = available; encryptedButton.isEnabled = available; imageButton.isEnabled = available
-        val validSize = refreshSizeSummary()
-        runButton.isEnabled = available && model != null && loadedModelTile != null && image != null && validSize
-        repeatButton.isEnabled = runButton.isEnabled
-        val pending = retained != null && mode.selectedItemPosition >= 0 && selectedComposition() != composition
-        cancelButton.isEnabled = value; saveButton.isEnabled = available && !pending && output != null; probeButton.isEnabled = available
-        exportButton.isEnabled = available && !pending && diagnosticExport != null
-        if (available && pending && !destroyed) {
-            threshold.removeCallbacks(adjustment)
-            threshold.post(adjustment)
-        }
-        modelTileSummary.text = "当前模型分块：${loadedModelTile?.toString() ?: "未加载"}"
-        val editable = available && retained == null
-        listOf(tile, edge, scale, interpolation, scaleWindow, window, offset, threads, backend, strict, blend, samples, reuseSession, mirror, colorEnabled).forEach { it.isEnabled = editable }
-        listOf(colorColors, colorMethod, colorStrength, colorDilation).forEach { it.isEnabled = editable && colorEnabled.isChecked }
-        releaseSession.isEnabled = available
-        clearButton.isEnabled = available && (retained != null || currentBaseBitmap != null)
-        mode.isEnabled = available
-        compare.isEnabled = !value
-        refreshThreshold()
-    }
-
-    private fun refreshSizeSummary(): Boolean {
-        val size = sourceSize ?: run { sizeSummary.text = "请选择图片以计算尺寸"; return false }
-        val (w, h) = size
-        val maxEdge = edge.selectedItem?.toString()?.toIntOrNull() ?: 0
-        val factor = ProcessingProfile.SUPPORTED_SCALES[scale.selectedItemPosition.coerceAtLeast(0)]
-        val (bw, bh) = decodeTargetSize(w, h, maxEdge)
-        val iw = (bw * factor).roundToInt()
-        val ih = (bh * factor).roundToInt()
-        val valid = iw.toLong() * ih <= OutputGrid.MAX_INFERENCE_PIXELS
-        sizeSummary.text = "原图 ${w}×${h} · 基础/输出 ${bw}×${bh}\n推理 ${iw}×${ih}" +
-            if (valid) "" else " · 超过1200万像素，请降低倍率或基础最长边"
-        return valid
-    }
-
-    private fun selectedComposition() = QualityComposition(
-        AiOutputMode.entries[mode.selectedItemPosition], threshold.progress / 20f
-    )
-
-    private fun refreshThreshold() {
-        val full = mode.selectedItemPosition == 0
-        threshold.isEnabled = !busy && !full
-        thresholdLabel.text = "手写分数阈值：${"%.2f".format(java.util.Locale.ROOT, threshold.progress / 20f)}" +
-            if (full) "（FULL 不生效）" else "（分数，非概率）"
-    }
-
-    private fun refreshComparison() {
-        val images = comparisonPreviews
-        val pair = when (compare.selectedItemPosition) {
-            1 -> images["input"] to (transientPreview?.first ?: composedPreview)
-            2 -> images["raw"] to (transientPreview?.first ?: composedPreview)
-            3 -> images["original"] to images["color"]
-            4 -> images["score"] to (transientPreview?.second ?: maskPreview)
-            5 -> images["colorMask"] to images["color"]
-            else -> images["input"] to images["raw"]
-        }
-        comparisonLeft.setImageBitmap(pair.first)
-        comparisonRight.setImageBitmap(pair.second)
-        updateComparisonMatrices()
-        comparisonLabel.text = when {
-            images.isEmpty() -> ""
-            pair.first == null || pair.second == null -> "当前对比图未生成（彩笔功能需开启）"
-            else -> compare.selectedItem.toString()
-        }
-    }
-
-    private fun updateComparisonMatrices() {
-        val views = listOf(comparisonLeft, comparisonRight)
-        // Clamp shared state to the intersection of both visible image ranges,
-        // including when zoom, layout or the selected comparison changes.
-        for (view in views) {
-            val drawable = view.drawable ?: continue
-            val dw = drawable.intrinsicWidth.toFloat()
-            val dh = drawable.intrinsicHeight.toFloat()
-            if (view.width <= 0 || view.height <= 0 || dw <= 0 || dh <= 0) continue
-            val factor = min(view.width / dw, view.height / dh) * zoom
-            centerX = ComparisonPan.clampCenter(centerX, view.width.toFloat(), dw*factor)
-            centerY = ComparisonPan.clampCenter(centerY, view.height.toFloat(), dh*factor)
-        }
-        for (view in views) {
-            val drawable = view.drawable ?: continue
-            val dw = drawable.intrinsicWidth.toFloat()
-            val dh = drawable.intrinsicHeight.toFloat()
-            if (view.width <= 0 || view.height <= 0 || dw <= 0 || dh <= 0) continue
-            val factor = min(view.width / dw, view.height / dh) * zoom
-            val displayedW = dw * factor
-            val displayedH = dh * factor
-            val left = if (displayedW <= view.width) (view.width-displayedW)/2f
-                else (view.width/2f-centerX*displayedW).coerceIn(view.width-displayedW,0f)
-            val top = if (displayedH <= view.height) (view.height-displayedH)/2f
-                else (view.height/2f-centerY*displayedH).coerceIn(view.height-displayedH,0f)
-            view.imageMatrix = android.graphics.Matrix().apply { setScale(factor,factor); postTranslate(left,top) }
-        }
-    }
-
-    private fun makeComparisonPreviews(diag: RestorationDiagnostics): Map<String, Bitmap> {
-        val result = mutableMapOf<String, Bitmap>()
-        try {
-            for ((name, source) in listOf("input" to diag.modelInput, "raw" to diag.inferenceRaw,
-                "original" to diag.inferenceOriginal, "score" to diag.score, "color" to diag.colorResult,
-                "colorMask" to diag.colorMask)) {
-                if (source == null) continue
-                if (cancelled.get()) throw CancellationException()
-                val ratio = min(1.0, 1600.0 / max(source.width, source.height))
-                val w = max(1, (source.width * ratio).roundToInt())
-                val h = max(1, (source.height * ratio).roundToInt())
-                val preview = Bitmap.createScaledBitmap(source, w, h, false)
-                result[name] = if (preview === source) checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false)) else preview
+            Group("03 图像预处理", "高斯 ${c.window} / ${c.offset} · 彩笔${if (c.colorEnabled) "开启" else "关闭"}", true) {
+                Toggle("彩笔预擦除（可能擦除彩色印刷内容）", c.colorEnabled, enabled) { v -> vm.updateConfig { it.copy(colorEnabled = v) } }
+                if (c.colorEnabled) {
+                    Choice("彩笔颜色", c.colorIndex, listOf(0 to "红色", 1 to "蓝色", 2 to "红蓝"), enabled) { v -> vm.updateConfig { it.copy(colorIndex = v) } }
+                    val names = mapOf("COMBINED" to "综合识别", "HSV" to "HSV", "RGB" to "RGB 通道差值", "LAB" to "Lab 色彩", "LOCAL" to "局部背景颜色校正")
+                    Choice("彩笔检测方法", c.colorMethodIndex, InkDetection.entries.map { it.ordinal to (names[it.name] ?: it.name) }, enabled) { v -> vm.updateConfig { it.copy(colorMethodIndex = v) } }
+                    Text("彩笔识别强度：${c.colorStrength}")
+                    Slider(c.colorStrength.toFloat(), { n -> vm.updateConfig { it.copy(colorStrength = n.roundToInt()) } }, enabled = enabled, valueRange = 0f..100f)
+                    Choice("彩笔掩膜扩张（推理像素）", c.colorDilation, (0..3).map { it to "$it px" }, enabled) { v -> vm.updateConfig { it.copy(colorDilation = v) } }
+                }
+                HorizontalDivider()
+                Text("高斯自适应二值化", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(c.window, { v -> vm.updateConfig { it.copy(window = v) } }, enabled = enabled, singleLine = true,
+                    label = { Text("局部窗口（11–151 奇数）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(c.offset, { v -> vm.updateConfig { it.copy(offset = v) } }, enabled = enabled, singleLine = true,
+                    label = { Text("二值化偏移（0–30）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                Toggle("高斯窗口随推理倍率调整", c.scaleWindow, enabled) { v -> vm.updateConfig { it.copy(scaleWindow = v) } }
             }
-            return result
-        } catch (t: Throwable) {
-            result.values.forEach { it.recycle() }
-            throw t
+            Group("04 AI 推理", if (c.mirror) "水平镜像双次推理" else "单次推理", false) {
+                Text("模型分块：${vm.loadedModelTile ?: "未加载"}（模型管理中设置）")
+                Toggle("水平镜像双次推理", c.mirror, enabled) { v -> vm.updateConfig { it.copy(mirror = v) } }
+            }
+            Group("05 运行环境", "${vm.backends[c.backendIndex].label} · ${c.threads}线程", false) {
+                Choice("推理后端", c.backendIndex, vm.backends.mapIndexed { i, b -> i to b.label }, enabled) { v -> vm.updateConfig { it.copy(backendIndex = v) } }
+                Toggle("严格禁止 CPU 回退（加速后端）", c.strict, enabled) { v -> vm.updateConfig { it.copy(strict = v) } }
+                Choice("CPU / XNNPACK 线程", c.threads, listOf(1, 2, 4, 6, 8).map { it to "$it" }, enabled) { v -> vm.updateConfig { it.copy(threads = v) } }
+                Choice("融合实现（同模型同规则）", c.blendIndex, BlendMode.entries.map { it.ordinal to it.label }, enabled) { v -> vm.updateConfig { it.copy(blendIndex = v) } }
+                Choice("内存采样间隔", c.sampleEvery, listOf(8 to "每8块", 1 to "每1块"), enabled) { v -> vm.updateConfig { it.copy(sampleEvery = v) } }
+                Toggle("复用已验证模型 Session", c.reuseSession, enabled) { v -> vm.updateConfig { it.copy(reuseSession = v) } }
+                OutlinedButton(enabled = vm.available, onClick = vm::releaseModelSession) { Text("释放模型 Session") }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (vm.canClear && !vm.hasCache) OutlinedButton(onClick = vm::clearResult) { Text("清理结果") }
+            Button(enabled = vm.canRun, onClick = { vm.start() }, modifier = Modifier.weight(1f)) { Text("开始处理") }
         }
     }
+}
 
-    private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
-        maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Pair<Bitmap, Bitmap> {
-        val composed = cache.copyPreviewImage(QualityImage.COMPOSED, policy, maxEdge = maxEdge, cancelled = stop)
-        try {
-            return composed to cache.copyPreviewImage(QualityImage.THRESHOLD_MASK, policy, maxEdge = maxEdge, cancelled = stop)
-        } catch (t: Throwable) { composed.recycle(); throw t }
+@Composable
+private fun Group(title: String, summary: String, defaultOpen: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    var open by rememberSaveable(title) { mutableStateOf(defaultOpen) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp)) {
+            TextButton(onClick = { open = !open }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(summary, style = MaterialTheme.typography.bodySmall)
+                }
+                Text(if (open) "−" else "+")
+            }
+            if (open) Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
+        }
     }
+}
 
-    private fun requestDragPreview() {
-        val cache = retained ?: return
-        if (!draggingThreshold || busy || destroyed || previewRunning) return
-        val ticket = previewGeneration.get()
-        val policy = selectedComposition()
-        previewRunning = true
-        executor.execute {
-            val images = try {
-                makePreview(cache, policy, maxEdge = 1200, stop = { previewGeneration.get() != ticket })
-            } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
-            runOnUiThread {
-                previewRunning = false
-                if (!destroyed && draggingThreshold && !busy && retained === cache && previewGeneration.get() == ticket) {
-                    if (images != null) {
-                        val old = transientPreview
-                        transientPreview = images
-                        resultView.setImageBitmap(images.first)
-                        refreshComparison()
-                        old?.let { it.first.recycle(); it.second.recycle() }
-                    }
-                } else {
-                    images?.let { it.first.recycle(); it.second.recycle() }
-                    if (!destroyed && draggingThreshold && !busy && retained != null) {
-                        threshold.removeCallbacks(dragAdjustment)
-                        threshold.post(dragAdjustment)
-                    }
+@Composable
+private fun <T> Choice(label: String, value: T, options: List<Pair<T, String>>, enabled: Boolean, onChange: (T) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Text(label, style = MaterialTheme.typography.bodySmall)
+        Box {
+            OutlinedButton(enabled = enabled, onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(options.firstOrNull { it.first == value }?.second ?: value.toString(), Modifier.weight(1f))
+                Text("⌄")
+            }
+            DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+                options.forEach { (option, name) ->
+                    DropdownMenuItem(text = { Text(name) }, onClick = { expanded = false; onChange(option) })
                 }
             }
         }
     }
+}
 
-    private fun clearDragPreview() {
-        previewGeneration.incrementAndGet()
-        threshold.removeCallbacks(dragAdjustment)
-        val old = transientPreview
-        transientPreview = null
-        resultView.setImageBitmap(output?.bitmap)
-        refreshComparison()
-        old?.let { it.first.recycle(); it.second.recycle() }
+@Composable
+private fun Toggle(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = checked, enabled = enabled, onCheckedChange = change)
+        Text(label, Modifier.weight(1f))
     }
+}
 
-    private fun applyComposition() {
-        val cache = retained ?: return
-        if (busy || destroyed || draggingThreshold) return
-        threshold.removeCallbacks(adjustment)
-        clearDragPreview()
-        val policy = selectedComposition()
-        if (policy == composition) { status.text = lastReport; controls(false); return }
-        cancelled.set(false)
-        controls(true)
-        status.text = "重新合成（不调用模型）…"
-        executor.execute {
-            var result: RestorationOutput? = null
-            var preview: Pair<Bitmap, Bitmap>? = null
-            try {
-                val recomposed = cache.recompose(policy) { cancelled.get() }
-                val out = recomposed.output
-                result = out
-                val images = makePreview(cache, policy)
-                preview = images
-                val report = out.execution.diagnosticSummary + "\n重新合成 ${policy.mode.name} / ${policy.handwritingThreshold} · ${recomposed.recompositionMs}ms · 无模型执行"
-                val export = DiagnosticExport(out, checkNotNull(diagnostics), checkNotNull(runParameters), report,
-                    currentBaseBitmap?.takeIf { out.effectiveConfig.profile.scale > 1.0 }, cache, policy, recomposed.recompositionMs)
-                runOnUiThread {
-                    if (destroyed) {
-                        out.bitmap.recycle(); images.first.recycle(); images.second.recycle()
-                        return@runOnUiThread
-                    }
-                    val old = output
-                    val oldComposed = composedPreview
-                    val oldMask = maskPreview
-                    output = out
-                    composition = policy
-                    composedPreview = images.first
-                    maskPreview = images.second
-                    diagnosticExport = export
-                    resultView.setImageBitmap(out.bitmap)
-                    refreshComparison()
-                    old?.bitmap?.takeIf { it !== cache.initialOutput.bitmap }?.recycle()
-                    oldComposed?.recycle(); oldMask?.recycle()
-                    lastReport = report; status.text = report; controls(false)
-                }
-                result = null
-                preview = null
-            } catch (t: Throwable) {
-                result?.bitmap?.recycle()
-                preview?.first?.recycle(); preview?.second?.recycle()
-                runOnUiThread {
-                    if (!destroyed) {
-                        mode.setSelection(composition.mode.ordinal)
-                        threshold.progress = (composition.handwritingThreshold * 20).roundToInt()
-                        status.text = "重新合成失败：${t.message}"
-                        controls(false)
-                    }
-                }
+@Composable
+private fun ResultPage(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
+    if (!vm.hasResult) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (vm.busy) "正在处理…" else "尚无处理结果")
+                TextButton(onClick = { vm.navigate(0) }) { Text("返回处理配置") }
+            }
+        }
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp)) {
+        if (maxWidth > maxHeight) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ComparisonArea(vm, Modifier.weight(1f).fillMaxHeight())
+                Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) { ResultControls(vm, save, export) }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                ComparisonArea(vm, Modifier.weight(1f).fillMaxWidth())
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { ResultControls(vm, save, export) }
             }
         }
     }
+}
 
-    private fun pick(code: Int, type: String) {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            this.type = if (code == 1 || code == 4) "*/*" else type; addCategory(Intent.CATEGORY_OPENABLE)
-        }, code)
-    }
-
-    @Deprecated("Activity result API for P0")
-    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
-        super.onActivityResult(request, result, data)
-        val uri = data?.data ?: return
-        if (result != RESULT_OK || busy) return
-        when (request) {
-            1 -> importModel(uri, null)
-            4 -> {
-                val password = EditText(this).apply {
-                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    isSingleLine = true
-                }
-                AlertDialog.Builder(this).setTitle("模型包密码（本地解密）")
-                    .setView(password).setNegativeButton("取消", null)
-                    .setPositiveButton("导入") { _, _ ->
-                        val chars = password.text.toString().toCharArray()
-                        password.text.clear()
-                        importModel(uri, chars)
-                    }.show()
+@Composable
+private fun ComparisonArea(vm: LabViewModel, modifier: Modifier) {
+    val (left, right) = vm.pair
+    val labels = vm.comparisonNames[vm.compareIndex].split(" / ")
+    Column(modifier) {
+        Choice("比较图像（同一坐标网格）", vm.compareIndex, vm.comparisonNames.mapIndexed { i, n -> i to n }, true, vm::selectComparison)
+        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(labels.first(), style = MaterialTheme.typography.labelSmall)
+                ComparisonImage(left, labels.first(), vm, Modifier.weight(1f).fillMaxWidth())
             }
-            2 -> {
-                clearRunArtifacts()
-                image = uri
-                sourceSize = null
-                status.text = "读取图片尺寸…"
-                controls(true); cancelButton.isEnabled = false
-                executor.execute {
-                    val measured = runCatching {
-                        var size: Pair<Int, Int>? = null
-                        val tiny = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
-                            size = info.size.width to info.size.height
-                            decoder.setTargetSize(1, 1)
-                        }
-                        tiny.recycle()
-                        checkNotNull(size)
-                    }
-                    runOnUiThread {
-                        if (destroyed) return@runOnUiThread
-                        sourceSize = measured.getOrNull()
-                        status.text = measured.fold({ "图片已选择" }, { "读取图片尺寸失败：${it.message}" })
-                        refreshSizeSummary()
-                        controls(false)
-                    }
-                }
-            }
-            5 -> {
-                val snapshot = diagnosticExport ?: return
-                controls(true); cancelButton.isEnabled = false
-                executor.execute {
-                    var temp: File? = null
-                    try {
-                        val archive = File.createTempFile("quality-", ".zip", cacheDir)
-                        temp = archive
-                        archive.outputStream().use { snapshot.writeTo(it) }
-                        checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { dest ->
-                            archive.inputStream().use { it.copyTo(dest) }
-                        }
-                        runOnUiThread { status.append("\n已保存画质实验 ZIP"); controls(false) }
-                    } catch (e: Exception) {
-                        runOnUiThread { status.append("\n导出失败（请删除不完整的目标文件）: ${e.message}"); controls(false) }
-                    } finally { temp?.delete() }
-                }
-            }
-            3 -> {
-                val bitmap = output?.bitmap ?: return
-                controls(true); cancelButton.isEnabled = false
-                executor.execute {
-                    try {
-                        contentResolver.openOutputStream(uri, "wt")!!.use {
-                            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
-                        }
-                        runOnUiThread { status.append("\n已保存输入尺寸 PNG (${bitmap.width}×${bitmap.height})"); controls(false) }
-                    } catch (e: Exception) {
-                        runOnUiThread { status.append("\n保存失败: ${e.message}"); controls(false) }
-                    }
-                }
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(labels.last(), style = MaterialTheme.typography.labelSmall)
+                ComparisonImage(right, labels.last(), vm, Modifier.weight(1f).fillMaxWidth())
             }
         }
-    }
-
-    private fun importModel(uri: Uri, password: CharArray?) {
-        val block = tile.selectedItem.toString().toInt()
-        controls(true); cancelButton.isEnabled = false
-        executor.execute {
-            try {
-                restorationEngine.signal(LifecycleSignal.MODEL_SWITCHED)
-                val file = File(cacheDir, "strnet2.onnx")
-                val hash = contentResolver.openInputStream(uri)!!.use { ModelFiles.importModel(it, file, block, password) }
-                runOnUiThread {
-                    clearRunArtifacts()
-                    model = file; modelHash = hash; loadedModelTile = block
-                    getPreferences(MODE_PRIVATE).edit().putString("modelHash", hash).putInt("modelTile", block).apply()
-                    status.text = "模型 SHA256: $hash"; controls(false)
-                }
-            } catch (e: Exception) {
-                runOnUiThread { status.text = "模型导入失败（请检查密码、分块或文件）: ${e.javaClass.simpleName}"; controls(false) }
-            } finally { password?.fill('\u0000') }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${String.format(Locale.ROOT, "%.1f", vm.zoom)}×")
+            Slider(vm.zoom, { vm.updateViewport(it, vm.centerX, vm.centerY) }, valueRange = 1f..8f, modifier = Modifier.weight(1f))
+            TextButton(onClick = vm::resetZoom) { Text("复位") }
+            TextButton(onClick = { vm.showFullscreen(!vm.fullscreen) }) { Text(if (vm.fullscreen) "退出" else "全屏") }
         }
     }
+}
 
-    private fun releaseModelSession() {
-        controls(true); cancelButton.isEnabled = false
-        executor.execute {
-            val report = try {
-                restorationEngine.releaseSession()
-                "模型 Session 已释放，下一次将重新加载"
-            } catch (e: Exception) {
-                "释放 Session 失败: ${e.message}"
-            }
-            runOnUiThread { lastReport = report; status.text = report; controls(false) }
+@Composable
+private fun ComparisonImage(bitmap: Bitmap?, label: String, vm: LabViewModel, modifier: Modifier) {
+    if (bitmap == null) {
+        Box(modifier, contentAlignment = Alignment.Center) { Text("未生成", style = MaterialTheme.typography.bodySmall) }
+        return
+    }
+    BoxWithConstraints(modifier.clipToBounds().pointerInput(bitmap) {
+        detectTransformGestures { _, pan, zoomChange, _ ->
+            if (size.width <= 0 || size.height <= 0) return@detectTransformGestures
+            val fit = min(size.width.toFloat() / bitmap.width, size.height.toFloat() / bitmap.height)
+            val next = (vm.zoom * zoomChange).coerceIn(1f, 8f)
+            val dw = bitmap.width * fit * next
+            val dh = bitmap.height * fit * next
+            val cx = ComparisonPan.clampCenter(vm.centerX, size.width.toFloat(), dw)
+            val cy = ComparisonPan.clampCenter(vm.centerY, size.height.toFloat(), dh)
+            vm.updateViewport(next, ComparisonPan.clampCenter(cx - pan.x / dw, size.width.toFloat(), dw),
+                ComparisonPan.clampCenter(cy - pan.y / dh, size.height.toFloat(), dh))
+        }
+    }) {
+        val vw = constraints.maxWidth.toFloat()
+        val vh = constraints.maxHeight.toFloat()
+        if (vw > 0 && vh > 0) {
+            val fit = min(vw / bitmap.width, vh / bitmap.height)
+            val zoom = vm.zoom
+            val dw = bitmap.width * fit * zoom
+            val dh = bitmap.height * fit * zoom
+            val cx = ComparisonPan.clampCenter(vm.centerX, vw, dw)
+            val cy = ComparisonPan.clampCenter(vm.centerY, vh, dh)
+            Image(bitmap.asImageBitmap(), contentDescription = label, contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = zoom; scaleY = zoom
+                    translationX = (0.5f - cx) * dw; translationY = (0.5f - cy) * dh
+                })
         }
     }
+}
 
-    private fun probe() {
-        val selected = backends[backend.selectedItemPosition]
-        val cores = threads.selectedItem.toString().toInt()
-        controls(true); cancelButton.isEnabled = false
-        status.text = "硬件探针运行中：${selected.label}"
-        executor.execute {
-            val since = BackendDiagnostics.timestamp()
-            val report = try {
-                restorationEngine.releaseSession()
-                val bytes = assets.open("backend-probe.b64").bufferedReader().use { android.util.Base64.decode(it.readText(), android.util.Base64.DEFAULT) }
-                BackendDiagnostics.probe(bytes, cacheDir, applicationInfo.nativeLibraryDir, selected, cores)
-            } catch (e: Exception) {
-                "硬件探针失败：${selected.label}\n${e.message}\n" + BackendDiagnostics.nativeLogs(since)
-            }
-            runOnUiThread { lastReport = report; status.text = report; controls(false) }
-        }
+@Composable
+private fun ResultControls(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
+    HorizontalDivider()
+    Text("结果合成 · 无需 AI 推理", style = MaterialTheme.typography.titleSmall)
+    Choice("输出模式", vm.modeIndex, listOf(0 to "完整修复 FULL", 1 to "掩膜修复 MASKED"), vm.canAdjust, vm::changeMode)
+    Text("手写分数阈值：${String.format(Locale.ROOT, "%.2f", vm.thresholdStep / 20f)}" +
+        if (vm.modeIndex == 0) "（FULL 不生效）" else "（分数，非概率）")
+    Slider(vm.thresholdStep.toFloat() / 20f, { vm.changeThreshold((it * 20).roundToInt()) },
+        onValueChangeFinished = vm::finishThreshold, enabled = vm.canAdjust && vm.modeIndex != 0, steps = 19, valueRange = 0f..1f)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(enabled = vm.canClear, onClick = vm::clearResult, modifier = Modifier.weight(1f)) { Text("清理") }
+        OutlinedButton(enabled = vm.canExport, onClick = export, modifier = Modifier.weight(1f)) { Text("实验 ZIP") }
+        Button(enabled = vm.canSave, onClick = save, modifier = Modifier.weight(1f)) { Text("保存 PNG") }
     }
+}
 
-    private fun start(repeat: Int = 1) {
-        val file = model ?: return
-        val uri = image ?: return
-        val block = loadedModelTile ?: return
-        val maxEdge = edge.selectedItem.toString().toIntOrNull() ?: 0
-        val factor = ProcessingProfile.SUPPORTED_SCALES[scale.selectedItemPosition]
-        val method = ScaleInterpolation.values()[interpolation.selectedItemPosition]
-        val adjustWindow = scaleWindow.isChecked
-        val win = window.text.toString().toIntOrNull()
-        val off = offset.text.toString().toIntOrNull()
-        if (win == null || win !in 11..151 || win % 2 == 0 || off == null || off !in 0..30) {
-            status.text = "窗口须为11–151奇数；偏移0–30"; return
-        }
-        val cores = threads.selectedItem.toString().toInt()
-        val chosen = backends[backend.selectedItemPosition]
-        val noFallback = strict.isChecked
-        val blendMode = BlendMode.values()[blend.selectedItemPosition]
-        val sampleEvery = samples.selectedItem.toString().toInt()
-        val reuse = reuseSession.isChecked
-        val quality = QualityInferenceOptions(
-            mirror = if (mirror.isChecked) MirrorEnhancement.HORIZONTAL_FLIP else MirrorEnhancement.NONE,
-            color = ColorPreeraseOptions(colorEnabled.isChecked, InkColors.entries[colorColors.selectedItemPosition],
-                InkDetection.entries[colorMethod.selectedItemPosition], colorStrength.progress, colorDilation.selectedItemPosition)
-        )
-        val policy = selectedComposition()
-        if (repeat > 1 && !reuse) {
-            status.text = "连续测试请先勾选 Session 复用"; return
-        }
-        cancelled.set(false)
-        clearRunArtifacts()
-        controls(true)
-        status.text = "读取图片…"
-        lastReport = ""
-        executor.execute {
-            val since = BackendDiagnostics.timestamp()
-            val rounds = mutableListOf<BenchmarkRound>()
-            var baseImage: Bitmap? = null
-            fun partialReport(message: String): String =
-                if (repeat == 1) message else RepeatBenchmark.summary(rounds, repeat) + "\n" + message +
-                    "\n\n" + rounds.mapIndexed { i, r -> "第${i + 1}轮\n${r.log}" }.joinToString("\n\n") +
-                    "\n模型 SHA256: " + modelHash
-            try {
-                if (!reuse || repeat > 1) restorationEngine.releaseSession()
-                val modelPkg = ModelPackage("lab-imported", "1", modelHash, file, block)
-                modelPkg.verify()
-                var decodedWidth = 0
-                var decodedHeight = 0
-                val source = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
-                    val w = info.size.width
-                    val h = info.size.height
-                    decodedWidth = w
-                    decodedHeight = h
-                    val (bw, bh) = decodeTargetSize(w, h, maxEdge)
-                    val infW = (bw * factor).roundToInt()
-                    val infH = (bh * factor).roundToInt()
-                    require(infW.toLong() * infH <= OutputGrid.MAX_INFERENCE_PIXELS) {
-                        "放大后 ${infW}×${infH} 超过1200万像素，请降低倍率或基础最长边"
-                    }
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.setTargetSize(bw, bh)
-                }
-                // Flatten transparency against white, as PC Lab does.
-                val flattened = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-                android.graphics.Canvas(flattened).apply {
-                    drawColor(android.graphics.Color.WHITE)
-                    drawBitmap(source, 0f, 0f, null)
-                }
-                source.recycle()
-                baseImage = flattened
-                runOnUiThread {
-                    currentBaseBitmap = flattened
-                    if (!destroyed) originalView.setImageBitmap(flattened)
-                }
-
-                val profile = ProcessingProfile.experimental(
-                    window = win,
-                    offset = off,
-                    scale = factor,
-                    interpolation = method,
-                    scaleWindow = adjustWindow
-                )
-                val runtime = RuntimeConfig(
-                    selection = BackendSelection.EXPLICIT,
-                    backend = chosen,
-                    threads = cores,
-                    strict = noFallback,
-                    reuseSession = reuse,
-                    nativeLibraryDir = applicationInfo.nativeLibraryDir,
-                    cacheDir = cacheDir
-                )
-                val experimental = ExperimentalRestorationOptions(
-                    blendMode = blendMode,
-                    sampleEvery = sampleEvery,
-                    quality = quality,
-                    composition = policy
-                )
-
-                for (index in 1..repeat) {
-                    if (cancelled.get()) throw CancellationException("已取消")
-                    var capturedDiagnostics: RestorationDiagnostics? = null
-                    val progress: (Int, Int) -> Unit = { done, total ->
-                        runOnUiThread {
-                            status.text = "${if (repeat > 1) "第 $index/$repeat 轮 · " else ""}${chosen.label} 推理 $done / $total"
-                        }
-                    }
-                    val cache = if (index == repeat) restorationEngine.restoreRecomposable(
-                        model = modelPkg, source = flattened, profile = profile, runtime = runtime,
-                        experimental = experimental, onDiagnostics = { capturedDiagnostics = it },
-                        cancelled = { cancelled.get() }, progress = progress
-                    ) else null
-                    val out = cache?.initialOutput ?: restorationEngine.restore(
-                        model = modelPkg, source = flattened, profile = profile, runtime = runtime,
-                        experimental = experimental, cancelled = { cancelled.get() }, progress = progress
-                    )
-                    val exec = out.execution
-                    rounds.add(BenchmarkRound(exec.totalMs, exec.ortRunMs, exec.peakSampledPssMiB, exec.sessionHit, exec.diagnosticSummary))
-                    if (index < repeat) {
-                        out.bitmap.recycle()
-                        val report = partialReport("继续下一轮")
-                        runOnUiThread { lastReport = report }
-                    } else {
-                        val diag = checkNotNull(capturedDiagnostics)
-                        val cfg = out.effectiveConfig
-                        val report = if (repeat == 1) {
-                            "${exec.diagnosticSummary}\n模型 SHA256: $modelHash"
-                        } else {
-                            partialReport("测试结束")
-                        }
-                        val display = if (repeat == 1) {
-                            report
-                        } else {
-                            RepeatBenchmark.summary(rounds, repeat) + "\n\n最后一轮\n${exec.diagnosticSummary}\n模型 SHA256: $modelHash"
-                        }
-                        val parameters = org.json.JSONObject().apply {
-                            put("app_version", packageManager.getPackageInfo(packageName, 0).versionName)
-                            put("model_sha256", modelHash)
-                            put("source_width", decodedWidth)
-                            put("source_height", decodedHeight)
-                            put("requested_max_edge", maxEdge)
-                            put("tile", block)
-                            put("window", cfg.effectiveWindow)
-                            put("offset", off)
-                            put("base_width", flattened.width)
-                            put("base_height", flattened.height)
-                            put("inference_scale", factor)
-                            put("interpolation", if (factor == 1.0) "none" else method.name)
-                            put("requested_interpolation", method.name)
-                            put("scale_window", adjustWindow)
-                            put("base_window", win)
-                            put("scale_ms", exec.scaleMs)
-                            put("restore_grid_ms", exec.restoreGridMs)
-                            put("inference_width", cfg.inferenceWidth)
-                            put("inference_height", cfg.inferenceHeight)
-                            put("threads", cores)
-                            put("backend", chosen.name)
-                            put("strict", noFallback)
-                            put("blend", blendMode.name)
-                            put("sample_every", sampleEvery)
-                            put("reuse_session", reuse)
-                            put("repeat_requested", repeat)
-                            put("exported_round", index)
-                        }
-                        val retainedResult = checkNotNull(cache)
-                        var preview: Pair<Bitmap, Bitmap>? = null
-                        var staticPreviews: Map<String, Bitmap> = emptyMap()
-                        try {
-                            val images = makePreview(retainedResult, policy)
-                            preview = images
-                            val comparisons = makeComparisonPreviews(diag)
-                            staticPreviews = comparisons
-                            val snapshot = DiagnosticExport(
-                                output = out, diagnostics = diag, parameters = parameters, report = report,
-                                baseOriginal = if (factor > 1.0) flattened else null,
-                                retained = retainedResult, composition = policy
-                            )
-                            runOnUiThread {
-                                if (destroyed) {
-                                    retainedResult.close(); diag.dispose(); out.bitmap.recycle()
-                                    images.first.recycle(); images.second.recycle()
-                                    comparisons.values.forEach { it.recycle() }
-                                    return@runOnUiThread
-                                }
-                                retained = retainedResult
-                                comparisonPreviews = comparisons
-                                composition = policy
-                                runParameters = parameters
-                                composedPreview = images.first
-                                maskPreview = images.second
-                                diagnostics = diag
-                                diagnosticExport = snapshot
-                                output = out
-                                resultView.setImageBitmap(out.bitmap)
-                                refreshComparison()
-                                lastReport = report
-                                status.text = display
-                                controls(false)
-                            }
-                        } catch (t: Throwable) {
-                            retainedResult.close(); diag.dispose(); out.bitmap.recycle()
-                            preview?.first?.recycle(); preview?.second?.recycle()
-                            staticPreviews.values.forEach { it.recycle() }
-                            throw t
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                // Validation / cooperative cancellation before or after inference does not
-                // invalidate a verified session. SessionCache itself discards any session
-                // whose active execution fails, including cancellation inside its block.
-                if (e !is IllegalArgumentException && e !is CancellationException) {
-                    runCatching { restorationEngine.releaseSession() }
-                }
-                val details = "处理结束: ${e.message}" + if (chosen == Backend.GPU || chosen == Backend.NPU) "\n" + BackendDiagnostics.nativeLogs(since) else ""
-                val report = partialReport(details)
-                runOnUiThread {
-                    if (currentBaseBitmap == null) baseImage?.recycle()
-                    lastReport = report; status.text = report; controls(false)
-                }
-            } catch (e: OutOfMemoryError) {
-                runCatching { restorationEngine.releaseSession() }
-                val report = partialReport("内存不足，请选择更小的图像/分块")
-                runOnUiThread {
-                    if (currentBaseBitmap == null) baseImage?.recycle()
-                    lastReport = report; status.text = report; controls(false)
-                }
-            } catch (e: LinkageError) {
-                runCatching { restorationEngine.releaseSession() }
-                val report = partialReport("原生库加载失败: ${e.message}")
-                runOnUiThread {
-                    if (currentBaseBitmap == null) baseImage?.recycle()
-                    lastReport = report; status.text = report; controls(false)
+@Composable
+private fun ExperimentPage(vm: LabViewModel) {
+    val rounds = vm.benchmarkRounds
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("连续10轮测试", style = MaterialTheme.typography.titleLarge)
+        Text("同图同配置，首轮冷启动，后续复用 Session。")
+        Button(enabled = vm.canRun && vm.config.reuseSession, onClick = { vm.start(10) }) { Text("开始性能测试") }
+        if (vm.hasCache) Text("清理当前画质结果后可开始新实验。")
+        if (!vm.config.reuseSession) Text("请在运行环境开启 Session 复用。")
+        if (vm.benchmarkRequested > 0) {
+            Text("完成 ${rounds.size}/${vm.benchmarkRequested} 轮", style = MaterialTheme.typography.titleMedium)
+            val warm = rounds.filter { it.sessionHit }.map { it.totalMs }.sorted()
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("首轮总耗时：${rounds.firstOrNull()?.let { "${it.totalMs} ms" } ?: "—"}")
+                    if (warm.isNotEmpty()) {
+                        val median = if (warm.size % 2 == 1) warm[warm.size / 2].toDouble() else (warm[warm.size / 2 - 1].toDouble() + warm[warm.size / 2]) / 2
+                        Text("热启动均值：${String.format(Locale.ROOT, "%.1f", warm.average())} ms")
+                        Text("热启动中位 / 最大：${String.format(Locale.ROOT, "%.1f", median)} / ${warm.last()} ms")
+                    } else Text("暂无 Session 复用轮。")
+                    Text("PSS 采样峰值：${rounds.maxOfOrNull { it.peakPssMiB }?.let { "$it MiB" } ?: "—"}（非连续峰值）")
+                    Text("Session 命中：${rounds.count { it.sessionHit }}/${rounds.size}")
                 }
             }
+            CopyText("复制本次压测摘要", RepeatBenchmark.summary(rounds, vm.benchmarkRequested))
+            rounds.forEachIndexed { i, r -> Text("#${i + 1} ${if (r.sessionHit) "复用" else "新建"} · ${r.totalMs} ms · ORT ${r.runMs} ms · ${r.peakPssMiB} MiB") }
         }
     }
+}
 
-    override fun onDestroy() {
-        destroyed = true
-        cancelled.set(true)
-        previewGeneration.incrementAndGet()
-        threshold.removeCallbacks(adjustment)
-        threshold.removeCallbacks(dragAdjustment)
-        // Clear on the UI thread after queued worker tasks have finished using the bitmaps.
-        executor.execute {
-            runCatching { restorationEngine.close() }
-            runOnUiThread { clearRunArtifacts() }
-        }
-        executor.shutdown()
-        super.onDestroy()
+@Composable
+private fun DiagnosticPage(vm: LabViewModel, export: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("环境检测", style = MaterialTheme.typography.titleLarge)
+        SelectionContainer { Text(vm.environment) }
+        Text("所选后端：${vm.backends[vm.config.backendIndex].label}")
+        OutlinedButton(enabled = vm.available, onClick = vm::probe) { Text("测试所选后端（无需照片或模型）") }
+        OutlinedButton(enabled = vm.available, onClick = vm::releaseModelSession) { Text("释放模型 Session") }
+        HorizontalDivider()
+        Text("运行概要与中间产物", style = MaterialTheme.typography.titleMedium)
+        if (vm.modelHash.isNotEmpty()) SelectionContainer { Text("模型 SHA256：${vm.modelHash}") }
+        OutlinedButton(enabled = vm.hasResult, onClick = { vm.navigate(1) }) { Text("在结果查看器中查看诊断图") }
+        Button(enabled = vm.canExport, onClick = export) { Text("导出画质实验 ZIP") }
+        HorizontalDivider()
+        Text("运行日志", style = MaterialTheme.typography.titleMedium)
+        CopyText("复制最近诊断日志", vm.lastReport.ifBlank { vm.status })
+        SelectionContainer { Text(vm.status + if (vm.lastReport.isNotBlank() && vm.lastReport != vm.status) "\n\n" + vm.lastReport else "") }
     }
+}
+
+@Composable
+private fun CopyText(label: String, content: String) {
+    val context = LocalContext.current
+    OutlinedButton(onClick = {
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("KitsuneScan Lab", content))
+        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+    }) { Text(label) }
 }

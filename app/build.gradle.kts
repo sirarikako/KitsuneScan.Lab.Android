@@ -2,6 +2,7 @@ import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
 }
 val arm64Only = providers.gradleProperty("arm64Only").orNull == "true"
 val r8Test = providers.gradleProperty("r8Test").orNull == "true"
@@ -20,6 +21,7 @@ val resolvedVersionName = if (ciBuildNumber != null) {
 
 android {
     namespace = "com.kitsunescan.lab"
+    buildFeatures.compose = true
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
@@ -81,6 +83,12 @@ kotlin {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
 }
 dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation(project(":engine-android"))
     implementation(project(":lab-tools"))
     implementation("net.lingala.zip4j:zip4j:2.11.5")

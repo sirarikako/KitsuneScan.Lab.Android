@@ -1,0 +1,808 @@
+@file:OptIn(com.kitsunescan.restoration.ExperimentalRestorationApi::class)
+
+package com.kitsunescan.lab
+
+import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.AndroidViewModel
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.kitsunescan.lab.tools.*
+import com.kitsunescan.restoration.*
+import java.io.File
+import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+internal data class LabConfig(
+    val importTile: Int = 512,
+    val maxEdge: Int = 0,
+    val scaleIndex: Int = 0,
+    val interpolationIndex: Int = 0,
+    val scaleWindow: Boolean = false,
+    val window: String = "101",
+    val offset: String = "10",
+    val mirror: Boolean = false,
+    val colorEnabled: Boolean = false,
+    val colorIndex: Int = 2,
+    val colorMethodIndex: Int = InkDetection.COMBINED.ordinal,
+    val colorStrength: Int = 50,
+    val colorDilation: Int = 0,
+    val backendIndex: Int = 0,
+    val strict: Boolean = false,
+    val blendIndex: Int = 2,
+    val sampleEvery: Int = 8,
+    val reuseSession: Boolean = true,
+    val threads: Int = 4,
+)
+
+internal data class LabGrid(val sourceWidth: Int, val sourceHeight: Int, val baseWidth: Int, val baseHeight: Int,
+                            val inferenceWidth: Int, val inferenceHeight: Int) {
+    val pixels: Long get() = inferenceWidth.toLong() * inferenceHeight
+    val valid: Boolean get() = pixels <= OutputGrid.MAX_INFERENCE_PIXELS
+}
+
+internal fun labGrid(width: Int, height: Int, maxEdge: Int, scale: Double): LabGrid {
+    require(width > 0 && height > 0 && maxEdge >= 0)
+    val ratio = if (maxEdge > 0) min(1.0, maxEdge.toDouble() / max(width, height)) else 1.0
+    val bw = max(1, (width * ratio).roundToInt())
+    val bh = max(1, (height * ratio).roundToInt())
+    return LabGrid(width, height, bw, bh, (bw * scale).roundToInt(), (bh * scale).roundToInt())
+}
+
+@OptIn(ExperimentalRestorationApi::class)
+internal class LabViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application
+    private val handler = Handler(Looper.getMainLooper())
+    private val executor = Executors.newSingleThreadExecutor()
+    private val cancelled = AtomicBoolean(false)
+    private val restorationEngine = AndroidRestorationEngine()
+    private val contentResolver get() = app.contentResolver
+    private val cacheDir get() = app.cacheDir
+    private val applicationInfo get() = app.applicationInfo
+    private val assets get() = app.assets
+    private val packageManager get() = app.packageManager
+    private val packageName get() = app.packageName
+    private val preferences = app.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+    private var model: File? = null
+    var modelHash by mutableStateOf("")
+        private set
+    var loadedModelTile by mutableStateOf<Int?>(null)
+        private set
+    private var image: Uri? = null
+    var sourceSize by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
+    private var currentBaseBitmap: Bitmap? = null
+    private var output: RestorationOutput? = null
+    private var diagnostics: RestorationDiagnostics? = null
+    private var diagnosticExport: DiagnosticExport? = null
+    private var retained: RecomposableRestoration? = null
+    private var composition = QualityComposition()
+    private var runParameters: org.json.JSONObject? = null
+    // Display copies are independent of engine/diagnostic buffers. Published copies are GC-owned
+    // so a Compose draw using an old snapshot can never observe a recycled bitmap.
+    private var comparisonPreviews by mutableStateOf<Map<String, Bitmap>>(emptyMap())
+    private var composedPreview by mutableStateOf<Bitmap?>(null)
+    private var maskPreview by mutableStateOf<Bitmap?>(null)
+    private var transientPreview by mutableStateOf<Pair<Bitmap, Bitmap>?>(null)
+    private var displayBase by mutableStateOf<Bitmap?>(null)
+    private var displayFinal by mutableStateOf<Bitmap?>(null)
+    @Volatile private var destroyed = false
+    private var draggingThreshold by mutableStateOf(false)
+    private val previewGeneration = java.util.concurrent.atomic.AtomicLong()
+    private var previewRunning by mutableStateOf(false)
+    private val adjustment = Runnable { applyComposition() }
+    private val dragAdjustment = Runnable { requestDragPreview() }
+
+    var config by mutableStateOf(LabConfig())
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var cancellable by mutableStateOf(false)
+        private set
+    var hasCache by mutableStateOf(false)
+        private set
+    var hasResult by mutableStateOf(false)
+        private set
+    var canClear by mutableStateOf(false)
+        private set
+    var canSave by mutableStateOf(false)
+        private set
+    var canExport by mutableStateOf(false)
+        private set
+    var page by mutableStateOf(0)
+        private set
+    var fullscreen by mutableStateOf(false)
+        private set
+    var status by mutableStateOf("未选择模型及图片。无网络权限。")
+        private set
+    var lastReport by mutableStateOf("")
+        private set
+    var benchmarkRounds by mutableStateOf<List<BenchmarkRound>>(emptyList())
+        private set
+    var benchmarkRequested by mutableStateOf(0)
+        private set
+    var modeIndex by mutableStateOf(0)
+        private set
+    var thresholdStep by mutableStateOf(10)
+        private set
+    var compareIndex by mutableStateOf(0)
+        private set
+    var zoom by mutableStateOf(1f)
+        private set
+    var centerX by mutableStateOf(0.5f)
+        private set
+    var centerY by mutableStateOf(0.5f)
+        private set
+
+    val backends: List<Backend>
+    val environment: String
+    init {
+        val libs = File(applicationInfo.nativeLibraryDir)
+        val dsp = runCatching { Backend.configureDspPath(libs.absolutePath) }.exceptionOrNull()
+        backends = Backend.available(libs.absolutePath)
+        environment = "QNN 库: GPU=${File(libs, "libQnnGpu.so").isFile} / HTP=${File(libs, "libQnnHtp.so").isFile}\n" +
+            "ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}" +
+            (dsp?.let { "\nDSP 路径设置失败: ${it.message}" } ?: "")
+        val existing = File(cacheDir, "strnet2.onnx")
+        val previousHash = preferences.getString("modelHash", null)
+        if (existing.isFile && previousHash != null) {
+            model = existing
+            modelHash = previousHash
+            val previousTile = preferences.getInt("modelTile", 512)
+            loadedModelTile = if (previousTile == 256) 256 else 512
+            config = config.copy(importTile = checkNotNull(loadedModelTile))
+            status = "已恢复上次模型 SHA256: $previousHash"
+        }
+    }
+
+    val available get() = !busy && !draggingThreshold && !previewRunning && !destroyed
+    val editable get() = available && !hasCache
+    val grid: LabGrid? get() = sourceSize?.let { (w, h) ->
+        labGrid(w, h, config.maxEdge, ProcessingProfile.SUPPORTED_SCALES[config.scaleIndex])
+    }
+    val canRun get() = editable && loadedModelTile != null && sourceSize != null && grid?.valid == true
+    val canAdjust get() = !busy && hasCache && !destroyed
+    val comparisonNames = listOf(
+        "二值模型输入 / 当前合成结果", "二值模型输入 / AI 原始结果",
+        "AI 原始结果 / 当前合成结果", "彩色原图 / 彩笔预擦除",
+        "手写分数 / 阈值掩膜", "彩笔检测掩膜 / 彩笔预擦除", "基础原图 / 最终输出"
+    )
+    val pair: Pair<Bitmap?, Bitmap?> get() {
+        val images = comparisonPreviews
+        return when (compareIndex) {
+            1 -> images["input"] to images["raw"]
+            2 -> images["raw"] to (transientPreview?.first ?: composedPreview)
+            3 -> images["original"] to images["color"]
+            4 -> images["score"] to (transientPreview?.second ?: maskPreview)
+            5 -> images["colorMask"] to images["color"]
+            6 -> displayBase to displayFinal
+            else -> images["input"] to (transientPreview?.first ?: composedPreview)
+        }
+    }
+
+    fun updateConfig(change: (LabConfig) -> LabConfig) { if (editable) config = change(config) }
+    fun navigate(target: Int) { finishThreshold(); page = target; fullscreen = false }
+    fun showFullscreen(value: Boolean) { fullscreen = value && hasResult }
+    fun selectComparison(index: Int) { compareIndex = index; resetZoom() }
+    fun resetZoom() { zoom = 1f; centerX = 0.5f; centerY = 0.5f }
+    fun updateViewport(newZoom: Float, x: Float, y: Float) {
+        zoom = newZoom.coerceIn(1f, 8f)
+        centerX = if (zoom == 1f) 0.5f else x.coerceIn(0f, 1f)
+        centerY = if (zoom == 1f) 0.5f else y.coerceIn(0f, 1f)
+    }
+    fun cancel() { if (cancellable) cancelled.set(true) }
+    fun clearResult() {
+        if (!available) return
+        clearRunArtifacts()
+        status = "结果已清理；可修改推理参数"
+        controls(false)
+        page = 0
+    }
+    fun changeMode(index: Int) {
+        if (!canAdjust || draggingThreshold) return
+        modeIndex = index
+        applyComposition()
+    }
+    fun changeThreshold(value: Int) {
+        if (!canAdjust || modeIndex == 0) return
+        if (thresholdStep == value) return
+        thresholdStep = value
+        draggingThreshold = true
+        controls(false)
+        status = "阈值预览（松手后生成完整结果）"
+        previewGeneration.incrementAndGet()
+        handler.removeCallbacks(dragAdjustment)
+        handler.postDelayed(dragAdjustment, 70)
+    }
+    fun finishThreshold() {
+        if (!draggingThreshold) return
+        draggingThreshold = false
+        handler.removeCallbacks(adjustment)
+        handler.removeCallbacks(dragAdjustment)
+        previewGeneration.incrementAndGet()
+        if (!busy) applyComposition()
+    }
+
+    private fun controls(value: Boolean, allowCancel: Boolean = value) {
+        busy = value
+        cancellable = allowCancel
+        hasCache = retained != null
+        hasResult = output != null
+        canClear = available && (retained != null || currentBaseBitmap != null)
+        val pending = retained != null && selectedComposition() != composition
+        canSave = available && !pending && output != null
+        canExport = available && !pending && diagnosticExport != null
+        if (available && pending && !destroyed) {
+            handler.removeCallbacks(adjustment)
+            handler.post(adjustment)
+        }
+    }
+    private fun selectedComposition() = QualityComposition(AiOutputMode.entries[modeIndex], thresholdStep / 20f)
+    private fun runOnUiThread(block: () -> Unit) { handler.post { block() } }
+    private fun decodeTargetSize(w: Int, h: Int, maxEdge: Int): Pair<Int, Int> =
+        labGrid(w, h, maxEdge, 1.0).let { it.baseWidth to it.baseHeight }
+
+    private fun displayPreview(source: Bitmap): Bitmap {
+        val ratio = min(1.0, 1600.0 / max(source.width, source.height))
+        val preview = Bitmap.createScaledBitmap(source, max(1, (source.width * ratio).roundToInt()),
+            max(1, (source.height * ratio).roundToInt()), false)
+        return if (preview === source) checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false)) else preview
+    }
+    private fun clearRunArtifacts() {
+        handler.removeCallbacks(adjustment)
+        handler.removeCallbacks(dragAdjustment)
+        previewGeneration.incrementAndGet()
+        draggingThreshold = false
+        resetZoom()
+        compareIndex = 0
+        fullscreen = false
+        val initialBitmap = retained?.initialOutput?.bitmap
+        retained?.close()
+        retained = null
+        transientPreview = null
+        comparisonPreviews = emptyMap()
+        composedPreview = null
+        maskPreview = null
+        displayBase = null
+        displayFinal = null
+        runParameters = null
+        val prevOut = output
+        val prevDiag = diagnostics
+        val prevBase = currentBaseBitmap
+        output = null
+        diagnostics = null
+        diagnosticExport = null
+        currentBaseBitmap = null
+        prevDiag?.dispose()
+        listOfNotNull(prevOut?.bitmap, initialBitmap).distinct().forEach {
+            if (!it.isRecycled) it.recycle()
+        }
+        if (prevBase != null && !prevBase.isRecycled) prevBase.recycle()
+    }
+
+    fun selectImage(uri: Uri) {
+        if (!available) return
+        clearRunArtifacts()
+        image = uri
+        sourceSize = null
+        status = "读取图片尺寸…"
+        controls(true, false)
+        executor.execute {
+            val measured = runCatching {
+                var size: Pair<Int, Int>? = null
+                val tiny = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+                    size = info.size.width to info.size.height
+                    decoder.setTargetSize(1, 1)
+                }
+                tiny.recycle()
+                checkNotNull(size)
+            }
+            runOnUiThread {
+                if (destroyed) return@runOnUiThread
+                sourceSize = measured.getOrNull()
+                status = measured.fold({ "图片已选择" }, { "读取图片尺寸失败：${it.message}" })
+                controls(false)
+            }
+        }
+    }
+    fun saveZip(uri: Uri) {
+        if (!canExport) return
+        val snapshot = diagnosticExport ?: return
+        controls(true, false)
+        executor.execute {
+            var temp: File? = null
+            try {
+                val archive = File.createTempFile("quality-", ".zip", cacheDir)
+                temp = archive
+                archive.outputStream().use { snapshot.writeTo(it) }
+                checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { dest ->
+                    archive.inputStream().use { it.copyTo(dest) }
+                }
+                runOnUiThread { status += "\n已保存画质实验 ZIP"; controls(false) }
+            } catch (e: Exception) {
+                runOnUiThread { status += "\n导出失败（请删除不完整的目标文件）: ${e.message}"; controls(false) }
+            } finally { temp?.delete() }
+        }
+    }
+    fun savePng(uri: Uri) {
+        if (!canSave) return
+        val bitmap = output?.bitmap ?: return
+        controls(true, false)
+        executor.execute {
+            try {
+                checkNotNull(contentResolver.openOutputStream(uri, "wt")).use {
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+                runOnUiThread { status += "\n已保存输入尺寸 PNG (${bitmap.width}×${bitmap.height})"; controls(false) }
+            } catch (e: Exception) {
+                runOnUiThread { status += "\n保存失败: ${e.message}"; controls(false) }
+            }
+        }
+    }
+
+    private fun makeComparisonPreviews(diag: RestorationDiagnostics): Map<String, Bitmap> {
+        val result = mutableMapOf<String, Bitmap>()
+        try {
+            for ((name, source) in listOf("input" to diag.modelInput, "raw" to diag.inferenceRaw,
+                "original" to diag.inferenceOriginal, "score" to diag.score, "color" to diag.colorResult,
+                "colorMask" to diag.colorMask)) {
+                if (source == null) continue
+                if (cancelled.get()) throw CancellationException()
+                val ratio = min(1.0, 1600.0 / max(source.width, source.height))
+                val w = max(1, (source.width * ratio).roundToInt())
+                val h = max(1, (source.height * ratio).roundToInt())
+                val preview = Bitmap.createScaledBitmap(source, w, h, false)
+                result[name] = if (preview === source) checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false)) else preview
+            }
+            return result
+        } catch (t: Throwable) {
+            result.values.forEach { it.recycle() }
+            throw t
+        }
+    }
+
+    private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
+        maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Pair<Bitmap, Bitmap> {
+        val composed = cache.copyPreviewImage(QualityImage.COMPOSED, policy, maxEdge = maxEdge, cancelled = stop)
+        try {
+            return composed to cache.copyPreviewImage(QualityImage.THRESHOLD_MASK, policy, maxEdge = maxEdge, cancelled = stop)
+        } catch (t: Throwable) { composed.recycle(); throw t }
+    }
+
+    private fun requestDragPreview() {
+        val cache = retained ?: return
+        if (!draggingThreshold || busy || destroyed || previewRunning) return
+        val ticket = previewGeneration.get()
+        val policy = selectedComposition()
+        previewRunning = true
+        executor.execute {
+            val images = try {
+                makePreview(cache, policy, maxEdge = 1200, stop = { previewGeneration.get() != ticket })
+            } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+            runOnUiThread {
+                previewRunning = false
+                if (!destroyed && draggingThreshold && !busy && retained === cache && previewGeneration.get() == ticket) {
+                    if (images != null) {
+                        transientPreview = images
+                    }
+                } else {
+                    images?.let { it.first.recycle(); it.second.recycle() }
+                    if (!destroyed && draggingThreshold && !busy && retained != null) {
+                        handler.removeCallbacks(dragAdjustment)
+                        handler.post(dragAdjustment)
+                    }
+                }
+                if (!destroyed && !busy && !draggingThreshold) controls(false)
+            }
+        }
+    }
+
+    private fun clearDragPreview() {
+        previewGeneration.incrementAndGet()
+        handler.removeCallbacks(dragAdjustment)
+        transientPreview = null
+    }
+
+    private fun applyComposition() {
+        val cache = retained ?: return
+        if (busy || destroyed || draggingThreshold) return
+        handler.removeCallbacks(adjustment)
+        clearDragPreview()
+        val policy = selectedComposition()
+        if (policy == composition) { status = lastReport; controls(false); return }
+        cancelled.set(false)
+        controls(true)
+        status = "重新合成（不调用模型）…"
+        executor.execute {
+            var result: RestorationOutput? = null
+            var preview: Pair<Bitmap, Bitmap>? = null
+            var finalPreview: Bitmap? = null
+            try {
+                val recomposed = cache.recompose(policy) { cancelled.get() }
+                val out = recomposed.output
+                result = out
+                val images = makePreview(cache, policy)
+                preview = images
+                val finalImage = displayPreview(out.bitmap)
+                finalPreview = finalImage
+                val report = out.execution.diagnosticSummary + "\n重新合成 ${policy.mode.name} / ${policy.handwritingThreshold} · ${recomposed.recompositionMs}ms · 无模型执行"
+                val export = DiagnosticExport(out, checkNotNull(diagnostics), checkNotNull(runParameters), report,
+                    currentBaseBitmap?.takeIf { out.effectiveConfig.profile.scale > 1.0 }, cache, policy, recomposed.recompositionMs)
+                runOnUiThread {
+                    if (destroyed) {
+                        out.bitmap.recycle(); images.first.recycle(); images.second.recycle(); finalImage.recycle()
+                        return@runOnUiThread
+                    }
+                    val old = output
+                    output = out
+                    composition = policy
+                    composedPreview = images.first
+                    maskPreview = images.second
+                    diagnosticExport = export
+                    displayFinal = finalImage
+                    old?.bitmap?.takeIf { it !== cache.initialOutput.bitmap }?.recycle()
+                    lastReport = report; status = report; controls(false)
+                }
+                result = null
+                preview = null
+                finalPreview = null
+            } catch (t: Throwable) {
+                result?.bitmap?.recycle()
+                preview?.first?.recycle(); preview?.second?.recycle(); finalPreview?.recycle()
+                runOnUiThread {
+                    if (!destroyed) {
+                        modeIndex = composition.mode.ordinal
+                        thresholdStep = (composition.handwritingThreshold * 20).roundToInt()
+                        status = "重新合成失败：${t.message}"
+                        controls(false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun importModel(uri: Uri, password: CharArray?) {
+        if (!available) { password?.fill('\u0000'); return }
+        val block = config.importTile
+        controls(true, false)
+        executor.execute {
+            try {
+                val file = File(cacheDir, "strnet2.onnx")
+                val staging = File.createTempFile("validate-model-", ".onnx", cacheDir)
+                val hash = try {
+                    val importedHash = checkNotNull(contentResolver.openInputStream(uri)).use {
+                        ModelFiles.importModel(it, staging, block, password)
+                    }
+                    val validation = restorationEngine.validateModel(ModelPackage("lab-imported", "1", importedHash, staging, block))
+                    require(validation is ModelValidationResult.Valid) { "模型与所选分块不匹配或无法加载：$validation" }
+                    restorationEngine.signal(LifecycleSignal.MODEL_SWITCHED)
+                    java.nio.file.Files.move(staging.toPath(), file.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                    importedHash
+                } finally { staging.delete() }
+                runOnUiThread {
+                    clearRunArtifacts()
+                    model = file; modelHash = hash; loadedModelTile = block
+                    preferences.edit().putString("modelHash", hash).putInt("modelTile", block).apply()
+                    status = "模型 SHA256: $hash"; controls(false)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { status = "模型导入失败（请检查密码、分块或文件）: ${e.javaClass.simpleName}"; controls(false) }
+            } catch (e: OutOfMemoryError) {
+                runOnUiThread { status = "模型验证内存不足；保留原模型"; controls(false) }
+            } catch (e: LinkageError) {
+                runOnUiThread { status = "模型验证原生库加载失败：${e.message}"; controls(false) }
+            } finally { password?.fill('\u0000') }
+        }
+    }
+
+    fun releaseModelSession() {
+        if (!available) return
+        controls(true, false)
+        executor.execute {
+            val report = try {
+                restorationEngine.releaseSession()
+                "模型 Session 已释放，下一次将重新加载"
+            } catch (e: Exception) {
+                "释放 Session 失败: ${e.message}"
+            }
+            runOnUiThread { lastReport = report; status = report; controls(false) }
+        }
+    }
+
+    fun probe() {
+        if (!available) return
+        val selected = backends[config.backendIndex]
+        val cores = config.threads
+        controls(true, false)
+        status = "硬件探针运行中：${selected.label}"
+        executor.execute {
+            val since = BackendDiagnostics.timestamp()
+            val report = try {
+                restorationEngine.releaseSession()
+                val bytes = assets.open("backend-probe.b64").bufferedReader().use { android.util.Base64.decode(it.readText(), android.util.Base64.DEFAULT) }
+                BackendDiagnostics.probe(bytes, cacheDir, applicationInfo.nativeLibraryDir, selected, cores)
+            } catch (e: Exception) {
+                "硬件探针失败：${selected.label}\n${e.message}\n" + BackendDiagnostics.nativeLogs(since)
+            }
+            runOnUiThread { lastReport = report; status = report; controls(false) }
+        }
+    }
+
+    fun start(repeat: Int = 1) {
+        if (!canRun) return
+        val file = model ?: return
+        val uri = image ?: return
+        val block = loadedModelTile ?: return
+        val settings = config
+        val maxEdge = settings.maxEdge
+        val factor = ProcessingProfile.SUPPORTED_SCALES[settings.scaleIndex]
+        val method = ScaleInterpolation.entries[settings.interpolationIndex]
+        val adjustWindow = settings.scaleWindow
+        val win = settings.window.toIntOrNull()
+        val off = settings.offset.toIntOrNull()
+        if (win == null || win !in 11..151 || win % 2 == 0 || off == null || off !in 0..30) {
+            status = "窗口须为11–151奇数；偏移0–30"; return
+        }
+        val cores = settings.threads
+        val chosen = backends[settings.backendIndex]
+        val noFallback = settings.strict
+        val blendMode = BlendMode.entries[settings.blendIndex]
+        val sampleEvery = settings.sampleEvery
+        val reuse = settings.reuseSession
+        val quality = QualityInferenceOptions(
+            mirror = if (settings.mirror) MirrorEnhancement.HORIZONTAL_FLIP else MirrorEnhancement.NONE,
+            color = ColorPreeraseOptions(settings.colorEnabled, InkColors.entries[settings.colorIndex],
+                InkDetection.entries[settings.colorMethodIndex], settings.colorStrength, settings.colorDilation)
+        )
+        val policy = QualityComposition()
+        if (repeat > 1 && !reuse) {
+            status = "连续测试请先勾选 Session 复用"; return
+        }
+        cancelled.set(false)
+        clearRunArtifacts()
+        modeIndex = policy.mode.ordinal
+        thresholdStep = (policy.handwritingThreshold * 20).roundToInt()
+        if (repeat > 1) {
+            benchmarkRequested = repeat
+            benchmarkRounds = emptyList()
+        }
+        controls(true)
+        status = "读取图片…"
+        lastReport = ""
+        executor.execute {
+            val since = BackendDiagnostics.timestamp()
+            val rounds = mutableListOf<BenchmarkRound>()
+            var baseImage: Bitmap? = null
+            fun partialReport(message: String): String =
+                if (repeat == 1) message else RepeatBenchmark.summary(rounds, repeat) + "\n" + message +
+                    "\n\n" + rounds.mapIndexed { i, r -> "第${i + 1}轮\n${r.log}" }.joinToString("\n\n") +
+                    "\n模型 SHA256: " + modelHash
+            try {
+                if (!reuse || repeat > 1) restorationEngine.releaseSession()
+                val modelPkg = ModelPackage("lab-imported", "1", modelHash, file, block)
+                modelPkg.verify()
+                var decodedWidth = 0
+                var decodedHeight = 0
+                val source = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+                    val w = info.size.width
+                    val h = info.size.height
+                    decodedWidth = w
+                    decodedHeight = h
+                    val (bw, bh) = decodeTargetSize(w, h, maxEdge)
+                    val infW = (bw * factor).roundToInt()
+                    val infH = (bh * factor).roundToInt()
+                    require(infW.toLong() * infH <= OutputGrid.MAX_INFERENCE_PIXELS) {
+                        "放大后 ${infW}×${infH} 超过1200万像素，请降低倍率或基础最长边"
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setTargetSize(bw, bh)
+                }
+                // Flatten transparency against white, as PC Lab does.
+                val flattened = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+                android.graphics.Canvas(flattened).apply {
+                    drawColor(android.graphics.Color.WHITE)
+                    drawBitmap(source, 0f, 0f, null)
+                }
+                source.recycle()
+                baseImage = flattened
+                val basePreview = displayPreview(flattened)
+                runOnUiThread {
+                    currentBaseBitmap = flattened
+                    if (!destroyed) displayBase = basePreview else basePreview.recycle()
+                }
+
+                val profile = ProcessingProfile.experimental(
+                    window = win,
+                    offset = off,
+                    scale = factor,
+                    interpolation = method,
+                    scaleWindow = adjustWindow
+                )
+                val runtime = RuntimeConfig(
+                    selection = BackendSelection.EXPLICIT,
+                    backend = chosen,
+                    threads = cores,
+                    strict = noFallback,
+                    reuseSession = reuse,
+                    nativeLibraryDir = applicationInfo.nativeLibraryDir,
+                    cacheDir = cacheDir
+                )
+                val experimental = ExperimentalRestorationOptions(
+                    blendMode = blendMode,
+                    sampleEvery = sampleEvery,
+                    quality = quality,
+                    composition = policy
+                )
+
+                for (index in 1..repeat) {
+                    if (cancelled.get()) throw CancellationException("已取消")
+                    var capturedDiagnostics: RestorationDiagnostics? = null
+                    val progress: (Int, Int) -> Unit = { done, total ->
+                        runOnUiThread {
+                            status = "${if (repeat > 1) "第 $index/$repeat 轮 · " else ""}${chosen.label} 推理 $done / $total"
+                        }
+                    }
+                    val cache = if (index == repeat) restorationEngine.restoreRecomposable(
+                        model = modelPkg, source = flattened, profile = profile, runtime = runtime,
+                        experimental = experimental, onDiagnostics = { capturedDiagnostics = it },
+                        cancelled = { cancelled.get() }, progress = progress
+                    ) else null
+                    val out = cache?.initialOutput ?: restorationEngine.restore(
+                        model = modelPkg, source = flattened, profile = profile, runtime = runtime,
+                        experimental = experimental, cancelled = { cancelled.get() }, progress = progress
+                    )
+                    val exec = out.execution
+                    rounds.add(BenchmarkRound(exec.totalMs, exec.ortRunMs, exec.peakSampledPssMiB, exec.sessionHit, exec.diagnosticSummary))
+                    if (repeat > 1) {
+                        val measured = rounds.toList()
+                        runOnUiThread { if (!destroyed) benchmarkRounds = measured }
+                    }
+                    if (index < repeat) {
+                        out.bitmap.recycle()
+                        val report = partialReport("继续下一轮")
+                        runOnUiThread { lastReport = report }
+                    } else {
+                        val diag = checkNotNull(capturedDiagnostics)
+                        val cfg = out.effectiveConfig
+                        val report = if (repeat == 1) {
+                            "${exec.diagnosticSummary}\n模型 SHA256: $modelHash"
+                        } else {
+                            partialReport("测试结束")
+                        }
+                        val display = if (repeat == 1) {
+                            report
+                        } else {
+                            RepeatBenchmark.summary(rounds, repeat) + "\n\n最后一轮\n${exec.diagnosticSummary}\n模型 SHA256: $modelHash"
+                        }
+                        val parameters = org.json.JSONObject().apply {
+                            put("app_version", packageManager.getPackageInfo(packageName, 0).versionName)
+                            put("model_sha256", modelHash)
+                            put("source_width", decodedWidth)
+                            put("source_height", decodedHeight)
+                            put("requested_max_edge", maxEdge)
+                            put("tile", block)
+                            put("window", cfg.effectiveWindow)
+                            put("offset", off)
+                            put("base_width", flattened.width)
+                            put("base_height", flattened.height)
+                            put("inference_scale", factor)
+                            put("interpolation", if (factor == 1.0) "none" else method.name)
+                            put("requested_interpolation", method.name)
+                            put("scale_window", adjustWindow)
+                            put("base_window", win)
+                            put("scale_ms", exec.scaleMs)
+                            put("restore_grid_ms", exec.restoreGridMs)
+                            put("inference_width", cfg.inferenceWidth)
+                            put("inference_height", cfg.inferenceHeight)
+                            put("threads", cores)
+                            put("backend", chosen.name)
+                            put("strict", noFallback)
+                            put("blend", blendMode.name)
+                            put("sample_every", sampleEvery)
+                            put("reuse_session", reuse)
+                            put("repeat_requested", repeat)
+                            put("exported_round", index)
+                        }
+                        val retainedResult = checkNotNull(cache)
+                        var preview: Pair<Bitmap, Bitmap>? = null
+                        var staticPreviews: Map<String, Bitmap> = emptyMap()
+                        var finalPreview: Bitmap? = null
+                        try {
+                            val images = makePreview(retainedResult, policy)
+                            preview = images
+                            val comparisons = makeComparisonPreviews(diag)
+                            staticPreviews = comparisons
+                            val finalImage = displayPreview(out.bitmap)
+                            finalPreview = finalImage
+                            val snapshot = DiagnosticExport(
+                                output = out, diagnostics = diag, parameters = parameters, report = report,
+                                baseOriginal = if (factor > 1.0) flattened else null,
+                                retained = retainedResult, composition = policy
+                            )
+                            runOnUiThread {
+                                if (destroyed) {
+                                    retainedResult.close(); diag.dispose(); out.bitmap.recycle()
+                                    images.first.recycle(); images.second.recycle()
+                                    comparisons.values.forEach { it.recycle() }; finalImage.recycle()
+                                    return@runOnUiThread
+                                }
+                                retained = retainedResult
+                                comparisonPreviews = comparisons
+                                composition = policy
+                                runParameters = parameters
+                                composedPreview = images.first
+                                maskPreview = images.second
+                                diagnostics = diag
+                                diagnosticExport = snapshot
+                                output = out
+                                displayFinal = finalImage
+                                if (repeat == 1) page = 1
+                                lastReport = report
+                                status = display
+                                controls(false)
+                            }
+                        } catch (t: Throwable) {
+                            retainedResult.close(); diag.dispose(); out.bitmap.recycle()
+                            preview?.first?.recycle(); preview?.second?.recycle()
+                            staticPreviews.values.forEach { it.recycle() }; finalPreview?.recycle()
+                            throw t
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // Validation / cooperative cancellation before or after inference does not
+                // invalidate a verified session. SessionCache itself discards any session
+                // whose active execution fails, including cancellation inside its block.
+                if (e !is IllegalArgumentException && e !is CancellationException) {
+                    runCatching { restorationEngine.releaseSession() }
+                }
+                val details = "处理结束: ${e.message}" + if (chosen == Backend.GPU || chosen == Backend.NPU) "\n" + BackendDiagnostics.nativeLogs(since) else ""
+                val report = partialReport(details)
+                runOnUiThread {
+                    if (currentBaseBitmap == null) baseImage?.recycle()
+                    lastReport = report; status = report; controls(false)
+                }
+            } catch (e: OutOfMemoryError) {
+                runCatching { restorationEngine.releaseSession() }
+                val report = partialReport("内存不足，请选择更小的图像/分块")
+                runOnUiThread {
+                    if (currentBaseBitmap == null) baseImage?.recycle()
+                    lastReport = report; status = report; controls(false)
+                }
+            } catch (e: LinkageError) {
+                runCatching { restorationEngine.releaseSession() }
+                val report = partialReport("原生库加载失败: ${e.message}")
+                runOnUiThread {
+                    if (currentBaseBitmap == null) baseImage?.recycle()
+                    lastReport = report; status = report; controls(false)
+                }
+            }
+        }
+    }
+
+
+    override fun onCleared() {
+        destroyed = true
+        cancelled.set(true)
+        previewGeneration.incrementAndGet()
+        handler.removeCallbacks(adjustment)
+        handler.removeCallbacks(dragAdjustment)
+        executor.execute {
+            runCatching { restorationEngine.close() }
+            runOnUiThread { clearRunArtifacts() }
+        }
+        executor.shutdown()
+        super.onCleared()
+    }
+}
