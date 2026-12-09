@@ -1,5 +1,18 @@
 package com.kitsunescan.lab
 
+import android.graphics.Bitmap
+import com.kitsunescan.restoration.AiOutputMode
+import com.kitsunescan.restoration.AiMaskExpansionMode
+import com.kitsunescan.restoration.AiMaskExpansionTarget
+import com.kitsunescan.restoration.MirrorEnhancement
+import com.kitsunescan.restoration.ResidualCleanupOptions
+import com.kitsunescan.restoration.NoiseCleanupOptions
+import com.kitsunescan.restoration.QualityComposition
+import com.kitsunescan.restoration.RestorationOptions
+import com.kitsunescan.restoration.RecomposableRestoration
+import com.kitsunescan.restoration.RecompositionOutput
+import com.kitsunescan.restoration.RestorationOutput
+import com.kitsunescan.restoration.ScaleInterpolation
 import com.kitsunescan.restoration.AlignmentSemantics
 import com.kitsunescan.restoration.AndroidRestorationEngine
 import com.kitsunescan.restoration.Backend
@@ -28,6 +41,69 @@ import java.nio.file.Files
  * Verifies the production contract consumed by KitsuneScan compiles cleanly without experimental knobs.
  */
 class ProductionContractApiTest {
+    @Test
+    fun qualityOptionsAvailableWithoutOptIn() {
+        val defaults = ProcessingProfile()
+        assertEquals(101, defaults.window)
+        assertEquals(10, defaults.offset)
+        assertEquals(ScaleInterpolation.BICUBIC, defaults.interpolation)
+        assertTrue(!defaults.scaleWindow)
+        assertEquals(listOf(1.0, 1.5, 2.0, 2.5), ProcessingProfile.SUPPORTED_SCALES)
+        for (scale in ProcessingProfile.SUPPORTED_SCALES) {
+            val p = ProcessingProfile(scale = scale, interpolation = ScaleInterpolation.LANCZOS4, scaleWindow = true)
+            assertEquals(scale, p.scale, 0.0)
+            assertEquals(ScaleInterpolation.LANCZOS4, p.interpolation)
+            assertTrue(p.scaleWindow)
+        }
+        assertEquals(defaults, ProcessingProfile("strnet2-l2-default", 1, 1, 101, 10, ContentProtectionStrategy.NONE))
+        assertEquals(listOf(AiOutputMode.FULL, AiOutputMode.MASKED, AiOutputMode.HARD_ERASE, AiOutputMode.HYBRID), AiOutputMode.entries.toList())
+        assertEquals(listOf(AiMaskExpansionMode.NONE, AiMaskExpansionMode.MORPHOLOGICAL, AiMaskExpansionMode.HYSTERESIS_CONNECTED), AiMaskExpansionMode.entries.toList())
+        assertEquals(listOf(AiMaskExpansionTarget.REPLACEMENT_ONLY, AiMaskExpansionTarget.HARD_ERASE_ONLY, AiMaskExpansionTarget.BOTH), AiMaskExpansionTarget.entries.toList())
+        assertEquals(listOf(MirrorEnhancement.NONE, MirrorEnhancement.HORIZONTAL_FLIP), MirrorEnhancement.entries.toList())
+        assertEquals(MirrorEnhancement.NONE, RestorationOptions().mirror)
+        assertEquals(QualityComposition(), RestorationOptions().composition)
+        assertEquals(12, ResidualCleanupOptions(maxNeighborDistance = 12).maxNeighborDistance)
+        try {
+            ResidualCleanupOptions(maxNeighborDistance = 13)
+            fail("13px residual neighborhood must be rejected")
+        } catch (_: IllegalArgumentException) {}
+        val composition = QualityComposition(mode = AiOutputMode.HYBRID,
+            expansionMode = AiMaskExpansionMode.HYSTERESIS_CONNECTED,
+            expansionTarget = AiMaskExpansionTarget.BOTH, connectedMaxDistance = 12,
+            residualCleanup = ResidualCleanupOptions(enabled = true, maxNeighborDistance = 12),
+            noiseCleanup = NoiseCleanupOptions(enabled = true, maxNeighborDistance = 12))
+        val options = RestorationOptions(MirrorEnhancement.HORIZONTAL_FLIP, composition)
+        assertTrue(options.composition.hasMaskExpansion)
+        assertTrue(options.composition.hasSpatialPostprocessing)
+        assertEquals(0, options.composition.effectiveDilationRadius)
+        assertEquals(12, options.composition.effectiveConnectedMaxDistance)
+    }
+
+    // Compile-only Android-dependent calls; not executed by the JVM test runner.
+    @Suppress("unused")
+    private fun compileProductionEntrypoints(engine: AndroidRestorationEngine, model: ModelPackage, source: Bitmap) {
+        val profile = ProcessingProfile()
+        val runtime = RuntimeConfig()
+        val old: RestorationOutput = engine.restore(model, source, profile, runtime, { false }, { _, _ -> })
+        val options = RestorationOptions()
+        val one: RestorationOutput = engine.restore(model, source, profile, runtime, options = options)
+        val minimal: RecomposableRestoration = engine.restoreRecomposable(model, source)
+        val four: RecomposableRestoration = engine.restoreRecomposable(model, source, profile, runtime)
+        val snapshot: RecomposableRestoration = engine.restoreRecomposable(model, source, profile, runtime, options)
+        val initial: RestorationOutput = snapshot.initialOutput
+        val policy: QualityComposition = snapshot.initialComposition
+        val output: RecompositionOutput = snapshot.recompose(policy)
+        val preview = snapshot.copyComposedPreview(policy)
+        preview.recycle()
+        output.output.bitmap.recycle()
+        for (cache in listOf(minimal, four, snapshot)) {
+            cache.close()
+            cache.initialOutput.bitmap.recycle()
+        }
+        old.bitmap.recycle()
+        one.bitmap.recycle()
+    }
+
     @Test
     fun productionDefaultsAndIdentityAreAvailableWithoutExperimentalOptIn() {
         assertEquals("kitsunescan-android", EngineIdentity.ID)

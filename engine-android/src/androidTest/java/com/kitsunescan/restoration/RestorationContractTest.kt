@@ -107,7 +107,7 @@ class RestorationContractTest {
                 var diag: RestorationDiagnostics? = null
                 val baseline = engine.restore(model, source, profile, runtime)
                 val cache = engine.restoreRecomposable(model, source, profile, runtime,
-                    onDiagnostics = { diag = it })
+                    experimental = ExperimentalRestorationOptions(), onDiagnostics = { diag = it })
                 val diagnostics = checkNotNull(diag)
                 try {
                     assertTrue(baseline.bitmap.sameAs(cache.initialOutput.bitmap))
@@ -236,6 +236,82 @@ class RestorationContractTest {
                 }
             }
         } finally { original.recycle(); source.recycle(); model.file.delete() }
+    }
+
+    @Test
+    fun productionOptionsMatchExperimentalPathAndRetainedPreviewAcrossScales() {
+        val model = copyAssetModel("strnet2-256.onnx", "formal-quality.onnx")
+        val source = Bitmap.createBitmap(73, 61, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.WHITE)
+            for (y in 4 until 57) setPixel(31, y, android.graphics.Color.BLACK)
+            for (x in 10 until 63) setPixel(x, 27, android.graphics.Color.BLACK)
+        }
+        val runtime = RuntimeConfig(threads = 2)
+        val policy = QualityComposition(mode = AiOutputMode.HYBRID,
+            handwritingThreshold = 0.35f, hardEraseThreshold = 0.8f,
+            expansionMode = AiMaskExpansionMode.HYSTERESIS_CONNECTED,
+            expansionTarget = AiMaskExpansionTarget.BOTH,
+            residualCleanup = ResidualCleanupOptions(enabled = true, maxNeighborDistance = 12),
+            noiseCleanup = NoiseCleanupOptions(enabled = true))
+        val adjusted = policy.copy(expansionMode = AiMaskExpansionMode.MORPHOLOGICAL,
+            dilationRadius = 2, handwritingThreshold = 0.45f)
+        val options = RestorationOptions(MirrorEnhancement.HORIZONTAL_FLIP, policy)
+        val experimental = ExperimentalRestorationOptions(
+            quality = QualityInferenceOptions(mirror = options.mirror), composition = policy)
+        try {
+            for (scale in ProcessingProfile.SUPPORTED_SCALES) {
+                val profile = ProcessingProfile(scale = scale, scaleWindow = scale > 1.0,
+                    interpolation = if (scale == 2.5) ScaleInterpolation.LANCZOS4 else ScaleInterpolation.BICUBIC)
+                AndroidRestorationEngine().use { engine ->
+                    val one = engine.restore(model, source, profile, runtime, options)
+                    try {
+                        val baseline = engine.restore(model, source, profile, runtime, experimental)
+                        try {
+                            assertTrue(one.bitmap.sameAs(baseline.bitmap))
+                            assertArrayEquals(one.binaryReference!!.openStream().use { it.readBytes() },
+                                baseline.binaryReference!!.openStream().use { it.readBytes() })
+                            assertEquals(one.whiteBackground, baseline.whiteBackground)
+                        } finally { baseline.bitmap.recycle() }
+                        val snapshot = engine.restoreRecomposable(model, source, profile, runtime, options)
+                        try {
+                            val reference = engine.restoreRecomposable(model, source, profile, runtime, experimental)
+                            try {
+                                assertEquals(policy, snapshot.initialComposition)
+                                assertTrue(one.bitmap.sameAs(snapshot.initialOutput.bitmap))
+                                assertTrue(reference.initialOutput.bitmap.sameAs(snapshot.initialOutput.bitmap))
+                                assertEquals(2 * snapshot.initialOutput.execution.tileCount, snapshot.initialOutput.execution.modelRunCount)
+                                engine.releaseSession()
+                                assertFalse(engine.hasCachedSession())
+                                val beforeClose = snapshot.copyComposedPreview(adjusted, 37)
+                                beforeClose.recycle()
+                                engine.close()
+                                val a = snapshot.recompose(adjusted)
+                                try {
+                                    val b = reference.recompose(adjusted)
+                                    try {
+                                        assertTrue(a.output.bitmap.sameAs(b.output.bitmap))
+                                        assertEquals(source.width, a.output.bitmap.width)
+                                        assertEquals(source.height, a.output.bitmap.height)
+                                        assertEquals(snapshot.initialOutput.execution, a.output.execution)
+                                        assertEquals(adjusted, a.composition)
+                                    } finally { b.output.bitmap.recycle() }
+                                } finally { a.output.bitmap.recycle() }
+                                val preview = snapshot.copyComposedPreview(adjusted, 37)
+                                try {
+                                    val expected = reference.copyPreviewImage(QualityImage.COMPOSED, adjusted, 37)
+                                    try { assertTrue(preview.sameAs(expected)) }
+                                    finally { expected.recycle() }
+                                } finally { preview.recycle() }
+                                assertThrows(IllegalArgumentException::class.java) { snapshot.copyComposedPreview(adjusted, 0) }
+                                assertThrows(CancellationException::class.java) { snapshot.copyComposedPreview(adjusted, cancelled = { true }) }
+                                snapshot.close()
+                                assertThrows(IllegalStateException::class.java) { snapshot.copyComposedPreview(adjusted) }
+                            } finally { reference.close(); reference.initialOutput.bitmap.recycle() }
+                        } finally { snapshot.close(); snapshot.initialOutput.bitmap.recycle() }
+                    } finally { one.bitmap.recycle() }
+                }
+            }
+        } finally { source.recycle(); model.file.delete() }
     }
 
     @Test

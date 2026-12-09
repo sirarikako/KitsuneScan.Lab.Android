@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 @RequiresOptIn(
     level = RequiresOptIn.Level.ERROR,
-    message = "Experimental restoration diagnostic or unfrozen tuning API; reserved for Lab and tests, must not be opted in by production KitsuneScan."
+    message = "Experimental restoration diagnostic or Lab-only API; reserved for Lab and tests, must not be opted in by production KitsuneScan."
 )
 @Retention(AnnotationRetention.BINARY)
 @Target(
@@ -102,16 +102,16 @@ data class ModelPackage(
     }
 }
 
-class ProcessingProfile private constructor(
-    val profileId: String,
-    val profileVersion: Int,
-    val schemaVersion: Int,
-    val window: Int,
-    val offset: Int,
-    val scale: Double,
-    val interpolation: ScaleInterpolation,
-    val scaleWindow: Boolean,
-    val contentProtection: ContentProtectionStrategy
+class ProcessingProfile(
+    val profileId: String = "strnet2-l2-default",
+    val profileVersion: Int = 1,
+    val schemaVersion: Int = 1,
+    val window: Int = 101,
+    val offset: Int = 10,
+    val contentProtection: ContentProtectionStrategy = ContentProtectionStrategy.NONE,
+    val scale: Double = 1.0,
+    val interpolation: ScaleInterpolation = ScaleInterpolation.BICUBIC,
+    val scaleWindow: Boolean = false
 ) {
     init {
         require(profileId.isNotBlank() && profileVersion > 0)
@@ -120,26 +120,6 @@ class ProcessingProfile private constructor(
         require(offset in 0..30)
         require(scale in InferenceScaleAdapter.FACTORS)
     }
-
-    /** Production constructor: fixes inference scale to 1.0x until multi-scale profiles are frozen. */
-    constructor(
-        profileId: String = "strnet2-l2-default",
-        profileVersion: Int = 1,
-        schemaVersion: Int = 1,
-        window: Int = 101,
-        offset: Int = 10,
-        contentProtection: ContentProtectionStrategy = ContentProtectionStrategy.NONE
-    ) : this(
-        profileId = profileId,
-        profileVersion = profileVersion,
-        schemaVersion = schemaVersion,
-        window = window,
-        offset = offset,
-        scale = 1.0,
-        interpolation = ScaleInterpolation.BICUBIC,
-        scaleWindow = false,
-        contentProtection = contentProtection
-    )
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -174,7 +154,6 @@ class ProcessingProfile private constructor(
             "scaleWindow=$scaleWindow, contentProtection=$contentProtection)"
 
     companion object {
-        @ExperimentalRestorationApi
         val SUPPORTED_SCALES: List<Double> = InferenceScaleAdapter.FACTORS
 
         @ExperimentalRestorationApi
@@ -596,6 +575,46 @@ class AndroidRestorationEngine internal constructor(
         composition = experimental.composition
     )
 
+    /** One-shot production restoration; color and diagnostic options stay disabled. */
+    @OptIn(ExperimentalRestorationApi::class)
+    @Synchronized
+    fun restore(
+        model: ModelPackage,
+        source: Bitmap,
+        profile: ProcessingProfile,
+        runtime: RuntimeConfig,
+        options: RestorationOptions,
+        cancelled: () -> Boolean = { false },
+        progress: (Int, Int) -> Unit = { _, _ -> }
+    ): RestorationOutput = restore(
+        model, source, profile, runtime,
+        experimental = ExperimentalRestorationOptions(
+            quality = QualityInferenceOptions(mirror = options.mirror),
+            composition = options.composition
+        ),
+        cancelled = cancelled, progress = progress
+    )
+
+    /** Retains an independent Float32 snapshot for repeated production composition. */
+    @OptIn(ExperimentalRestorationApi::class)
+    @Synchronized
+    fun restoreRecomposable(
+        model: ModelPackage,
+        source: Bitmap,
+        profile: ProcessingProfile = ProcessingProfile(),
+        runtime: RuntimeConfig = RuntimeConfig(),
+        options: RestorationOptions = RestorationOptions(),
+        cancelled: () -> Boolean = { false },
+        progress: (Int, Int) -> Unit = { _, _ -> }
+    ): RecomposableRestoration = restoreRecomposable(
+        model, source, profile, runtime,
+        experimental = ExperimentalRestorationOptions(
+            quality = QualityInferenceOptions(mirror = options.mirror),
+            composition = options.composition
+        ),
+        cancelled = cancelled, progress = progress
+    )
+
     /** One model inference with an explicitly retained Float32 recomposition snapshot. */
     @ExperimentalRestorationApi
     @Synchronized
@@ -604,7 +623,7 @@ class AndroidRestorationEngine internal constructor(
         source: Bitmap,
         profile: ProcessingProfile,
         runtime: RuntimeConfig = RuntimeConfig(),
-        experimental: ExperimentalRestorationOptions = ExperimentalRestorationOptions(),
+        experimental: ExperimentalRestorationOptions,
         onDiagnostics: ((RestorationDiagnostics) -> Unit)? = null,
         cancelled: () -> Boolean = { false },
         progress: (Int, Int) -> Unit = { _, _ -> }

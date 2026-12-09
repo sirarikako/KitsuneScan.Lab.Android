@@ -95,7 +95,7 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
             residualCleanup = ResidualCleanupOptions(
                 enabled = j.optBoolean("residualEnabled", false),
                 minCandidateScore = score("residualMinCandidateScore", 0.15f),
-                maxNeighborDistance = j.optInt("residualMaxNeighborDistance", 2).coerceIn(1, 8),
+                maxNeighborDistance = j.optInt("residualMaxNeighborDistance", 2).coerceIn(1, 12),
                 maxComponentArea = j.optInt("residualMaxComponentArea", 400).coerceIn(1, 5000),
                 minScorePixelRatio = score("residualMinScorePixelRatio", 0.35f)
             ),
