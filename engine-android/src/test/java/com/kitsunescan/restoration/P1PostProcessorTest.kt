@@ -43,7 +43,7 @@ class P1PostProcessorTest {
         assertEquals(1L, s.addedInkPixels)
         assertEquals(2L, s.remainingBlackPixels)
         assertEquals(s.originalBlackPixels - s.actualErasedBlackPixels + s.addedInkPixels, s.remainingBlackPixels)
-        assertEquals(4L, s.maskPixels[QualityImage.THRESHOLD_MASK])
+        assertEquals(4L, s.maskPixels.getValue(QualityImage.THRESHOLD_MASK))
         assertEquals(white, evaluation.pixel(QualityImage.ACTUAL_ERASED_MASK, 2))
         assertEquals(black, evaluation.pixel(QualityImage.ACTUAL_ERASED_MASK, 1))
         assertEquals(white, evaluation.pixel(QualityImage.ADDED_INK_MASK, 3))

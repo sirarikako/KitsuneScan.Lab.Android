@@ -239,6 +239,69 @@ class RestorationContractTest {
     }
 
     @Test
+    fun p1OneShotInitialAndBatchRecompositionMatchAcrossScales() {
+        val model = copyAssetModel("strnet2-256.onnx", "quality-p1-one-shot.onnx")
+        val source = Bitmap.createBitmap(73, 61, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.WHITE)
+            for (y in 4 until 57) setPixel(31, y, android.graphics.Color.BLACK)
+        }
+        val policies = listOf(
+            QualityComposition(AiOutputMode.HARD_ERASE, 0.35f),
+            QualityComposition(AiOutputMode.HYBRID, 0.35f, 0.75f),
+            QualityComposition(AiOutputMode.HARD_ERASE, 0.35f, expansionMode = AiMaskExpansionMode.MORPHOLOGICAL, dilationRadius = 2),
+            QualityComposition(AiOutputMode.HYBRID, 0.35f, 0.75f, AiMaskExpansionMode.MORPHOLOGICAL, 2, AiMaskExpansionTarget.BOTH)
+        )
+        try {
+            AndroidRestorationEngine().use { engine ->
+                val runtime = RuntimeConfig(threads = 2)
+                for (scale in ProcessingProfile.SUPPORTED_SCALES) {
+                    val profile = ProcessingProfile.experimental(scale = scale)
+                    val initial = policies.last()
+                    val previews = mutableMapOf<QualityImage, Bitmap>()
+                    var initialStats: QualityStatistics? = null
+                    val cache = engine.restoreRecomposableWithPreviews(model, source, profile, runtime,
+                        ExperimentalRestorationOptions(composition = initial),
+                        listOf(QualityImage.COMPOSED, QualityImage.ACTUAL_ERASED_MASK), maxEdge = 1600,
+                        onStatistics = { initialStats = it }) { kind, bitmap -> previews[kind] = bitmap }
+                    try {
+                        val initialComposed = cache.copyInferenceImage(QualityImage.COMPOSED, initial)
+                        try { assertTrue(initialComposed.sameAs(previews.getValue(QualityImage.COMPOSED))) }
+                        finally { initialComposed.recycle() }
+                        assertNotNull(initialStats)
+                        val originalRuns = cache.initialOutput.execution.modelRunCount
+                        for (policy in policies) {
+                            val one = engine.restore(model, source, profile, runtime, ExperimentalRestorationOptions(composition = policy))
+                            try {
+                                engine.releaseSession()
+                                val statsImages = mutableMapOf<QualityImage, Bitmap>()
+                                var stats: QualityStatistics? = null
+                                val adjusted = cache.recomposeWithPreviews(policy, listOf(QualityImage.COMPOSED, QualityImage.ACTUAL_ERASED_MASK),
+                                    onStatistics = { stats = it }) { kind, bitmap -> statsImages[kind] = bitmap }
+                                try {
+                                    assertTrue(one.bitmap.sameAs(adjusted.output.bitmap))
+                                    if (policy == initial) assertTrue(cache.initialOutput.bitmap.sameAs(adjusted.output.bitmap))
+                                    assertEquals(originalRuns, adjusted.output.execution.modelRunCount)
+                                    assertFalse(engine.hasCachedSession())
+                                    val s = checkNotNull(stats)
+                                    assertEquals(s.originalBlackPixels-s.actualErasedBlackPixels+s.addedInkPixels, s.remainingBlackPixels)
+                                } finally {
+                                    adjusted.output.bitmap.recycle()
+                                    statsImages.values.forEach { it.recycle() }
+                                }
+                            } finally { one.bitmap.recycle() }
+                        }
+                        assertThrows(CancellationException::class.java) { cache.recompose(policies.last()) { true } }
+                    } finally {
+                        previews.values.forEach { it.recycle() }
+                        cache.close()
+                        cache.initialOutput.bitmap.recycle()
+                    }
+                }
+            }
+        } finally { source.recycle(); model.file.delete() }
+    }
+
+    @Test
     fun preInferenceRejectionAndCancellationKeepVerifiedSession() {
         val source = decodeSource("256-source.png")
         val red = Bitmap.createBitmap(73,61,Bitmap.Config.ARGB_8888).apply {

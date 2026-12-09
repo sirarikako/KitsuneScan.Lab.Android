@@ -112,7 +112,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     private var postPreviews by mutableStateOf<Map<QualityImage, Bitmap>>(emptyMap())
     var qualityStatistics by mutableStateOf<QualityStatistics?>(null)
         private set
-    private var transientPreview by mutableStateOf<Pair<Bitmap, Bitmap>?>(null)
+    private var transientPreview by mutableStateOf<Map<QualityImage, Bitmap>?>(null)
     private var displayBase by mutableStateOf<Bitmap?>(null)
     private var displayFinal by mutableStateOf<Bitmap?>(null)
     @Volatile private var destroyed = false
@@ -252,15 +252,15 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val images = comparisonPreviews
         return when (compareIndex) {
             1 -> images["input"] to images["raw"]
-            2 -> images["raw"] to (transientPreview?.first ?: composedPreview)
+            2 -> images["raw"] to (transientPreview?.get(QualityImage.COMPOSED) ?: composedPreview)
             3 -> images["original"] to images["color"]
-            4 -> images["score"] to (transientPreview?.second ?: maskPreview)
+            4 -> images["score"] to (transientPreview?.get(QualityImage.THRESHOLD_MASK) ?: maskPreview)
             5 -> images["colorMask"] to images["color"]
             6 -> displayBase to displayFinal
-            7 -> (transientPreview?.second ?: maskPreview) to postPreviews[QualityImage.EFFECTIVE_MASK]
-            8 -> images["score"] to postPreviews[QualityImage.HARD_ERASE_MASK]
-            9 -> images["input"] to postPreviews[QualityImage.ACTUAL_ERASED_MASK]
-            else -> images["input"] to (transientPreview?.first ?: composedPreview)
+            7 -> (transientPreview?.get(QualityImage.THRESHOLD_MASK) ?: maskPreview) to (transientPreview?.get(QualityImage.EFFECTIVE_MASK) ?: postPreviews[QualityImage.EFFECTIVE_MASK])
+            8 -> images["score"] to (transientPreview?.get(QualityImage.HARD_ERASE_MASK) ?: postPreviews[QualityImage.HARD_ERASE_MASK])
+            9 -> images["input"] to (transientPreview?.get(QualityImage.ACTUAL_ERASED_MASK) ?: postPreviews[QualityImage.ACTUAL_ERASED_MASK])
+            else -> images["input"] to (transientPreview?.get(QualityImage.COMPOSED) ?: composedPreview)
         }
     }
 
@@ -533,11 +533,11 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
 
     private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
-        maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Pair<Bitmap, Bitmap> {
+        maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Map<QualityImage, Bitmap> {
         val images = mutableMapOf<QualityImage, Bitmap>()
         try {
-            cache.renderBatch(policy, listOf(QualityImage.COMPOSED, QualityImage.THRESHOLD_MASK), maxEdge, cancelled = stop) { kind, bitmap -> images[kind] = bitmap }
-            return images.getValue(QualityImage.COMPOSED) to images.getValue(QualityImage.THRESHOLD_MASK)
+            cache.renderBatch(policy, previewKinds(policy), maxEdge, cancelled = stop) { kind, bitmap -> images[kind] = bitmap }
+            return images
         } catch (t: Throwable) { images.values.forEach { it.recycle() }; throw t }
     }
 
@@ -559,7 +559,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                         transientPreview = images
                     }
                 } else {
-                    images?.let { it.first.recycle(); it.second.recycle() }
+                    images?.values?.forEach { it.recycle() }
                     if (!destroyed && draggingThreshold && !busy && retained != null) {
                         handler.removeCallbacks(dragAdjustment)
                         handler.post(dragAdjustment)
