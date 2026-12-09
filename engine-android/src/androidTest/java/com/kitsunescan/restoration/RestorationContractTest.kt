@@ -53,6 +53,25 @@ class RestorationContractTest {
                         val diagnostics = checkNotNull(diag)
                         val expected = if (enabled) android.graphics.Color.WHITE else color
                         assertEquals(expected, diagnostics.modelInput.getPixel(12, 12))
+                        // 24x24 fits in one 256 tile. Independent synthetic_fixtures.py
+                        // contract: restored = image * 0.5 + ramp, with a 64px halo.
+                        // Do not derive expected channels from diagnostics or production packing.
+                        val channels = if (enabled) intArrayOf(255, 255, 255) else intArrayOf(110, 155, 210)
+                        assertEquals(1, snapshot.initialOutput.execution.tileCount)
+                        for (y in 0 until source.height) for (x in 0 until source.width) {
+                            val tx = x + 64
+                            val ty = y + 64
+                            val ramps = doubleArrayOf(tx / 1024.0, ty / 1024.0, (tx + ty) / 2048.0)
+                            val raw = diagnostics.inferenceRaw.getPixel(x, y)
+                            val actual = intArrayOf(android.graphics.Color.red(raw), android.graphics.Color.green(raw),
+                                android.graphics.Color.blue(raw))
+                            for (c in 0..2) {
+                                val predicted = Math.rint((channels[c] / 255.0 * 0.5 + ramps[c]) * 255.0).toInt()
+                                // Permit one level of FP32/tile-blend quantization only.
+                                assertTrue("binary=$enabled pixel=($x,$y) channel=$c expected=$predicted actual=${actual[c]}",
+                                    kotlin.math.abs(predicted - actual[c]) <= 1)
+                            }
+                        }
                         assertEquals(enabled, diagnostics.inferenceOptions.binarizationEnabled)
                         assertEquals(enabled, snapshot.initialOutput.binaryReference != null)
                         val input = snapshot.copyInferenceImage(QualityImage.MODEL_INPUT, QualityComposition())
