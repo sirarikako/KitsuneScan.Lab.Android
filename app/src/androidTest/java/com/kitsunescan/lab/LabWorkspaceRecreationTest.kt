@@ -26,6 +26,7 @@ class LabWorkspaceRecreationTest {
     fun activityRecreationKeepsViewModelAndConfiguration() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             var original: LabViewModel? = null
+            awaitIdle(scenario)
             scenario.onActivity { activity ->
                 original = activity.lab
                 activity.lab.updateConfig { it.copy(window = "71", maxEdge = 1600, scaleIndex = 2) }
@@ -196,6 +197,7 @@ class LabWorkspaceRecreationTest {
                 saveAttributes()
             }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitIdle(scenario)
                 scenario.onActivity { it.lab.selectImage(Uri.fromFile(file)) }
                 awaitIdle(scenario)
                 scenario.onActivity {

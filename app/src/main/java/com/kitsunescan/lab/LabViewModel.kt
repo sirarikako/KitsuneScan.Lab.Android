@@ -601,9 +601,10 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         executor.execute {
             val deleted = runCatching {
                 restorationEngine.signal(LifecycleSignal.MODEL_SWITCHED)
+                check(!target.exists() || target.delete()) { "模型文件无法删除" }
+                val legacy = File(cacheDir, "strnet2.onnx")
+                check(!legacy.exists() || legacy.delete()) { "旧模型无法删除" }
                 check(preferences.edit().remove("modelHash").remove("modelTile").commit())
-                target.delete()
-                File(cacheDir, "strnet2.onnx").delete()
             }
             runOnUiThread {
                 if (deleted.isSuccess) {
