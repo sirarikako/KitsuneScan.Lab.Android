@@ -29,9 +29,10 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
   - `ExecutionMetadata` 独立记录 `requestedBackend`、`actualBackend`、`actualProviders`（算子调用次数与耗时）、`wholeRunFallbackReason`、`fallbackOccurred`、`mixedExecution` 及 `verificationScope`（`current_session_first_tile` / `cached_session_first_tile`）。
   - `EngineIdentity` 提供 `ID = "kitsunescan-android"`、`version = BuildConfig.ENGINE_VERSION`、`pipelineVersion = null`（首个真机验收版本冻结前保持 `null`）、`PIPELINE_VARIANT = "strnet2-l2-candidate-v1"`、`EXPERIMENTAL = true` 及支持的各独立 Schema 版本集合。
 - **`@ExperimentalRestorationApi` 编译期隔离**：
-  - `BlendMode` 对照、`sampleEvery`、推理尺度诊断图像回调（`RestorationDiagnostics`：`inferenceOriginal` / `modelInput` / `inferenceRaw` / `score`）以及未冻结多倍率实验构造 `ProcessingProfile.experimental(...)` 均标记 `@ExperimentalRestorationApi`（`RequiresOptIn.Level.ERROR`）。主仓不启用该注解，从编译期阻断实验旋钮误入正式链路。
+  - `BlendMode` 对照、`sampleEvery`、推理尺度诊断图像回调（`RestorationDiagnostics`：`inferenceOriginal` / `modelInput` / `inferenceRaw` / `score`）以及兼容 Lab 的 `ProcessingProfile.experimental(...)` 工厂 均标记 `@ExperimentalRestorationApi`（`RequiresOptIn.Level.ERROR`）。主仓不启用该注解，从编译期阻断实验旋钮误入正式链路。
 
-- 画质调节候选（阈值、输出模式、镜像、彩笔与独立推理快照）继续使用 `@ExperimentalRestorationApi` 隔离；API、所有权、失效、取消、分数精度及画质验收见 [QUALITY_TUNING_API.md](QUALITY_TUNING_API.md)。普通正式入口与 KBR1/OutputGrid 契约不变。未经真机验收不得冻结。
+- **已正式化、待主 App 联合验收的功能协作型 API**：`ProcessingProfile` 多倍率构造、`SUPPORTED_SCALES`、`RestorationOptions`（镜像与 P1/P2 合成）、必传 options 的七参数 `restore` 重载、正式 `restoreRecomposable`、`RecomposableRestoration` 的初始输出/合成、`recompose`、`copyComposedPreview` 与 `close`、`RecompositionOutput`。残留清理邻域上限 12 推理网格像素。旧六参数入口、默认 FULL、KBR1/OutputGrid 契约不变；主 App 不需 opt-in。候选 SHA 须通过完整 Lab CI 后方可固定接入。
+- 彩笔预擦除、实验入口及诊断（包括 `QualityImage`、原始分数、批量诊断预览和统计）仍保持 `@ExperimentalRestorationApi`。快照所有权、失效、取消、分数精度及验收见 [QUALITY_TUNING_API.md](QUALITY_TUNING_API.md)。未经联合真机验收不得冻结。
 
 ## 跨仓开发与验收
 
