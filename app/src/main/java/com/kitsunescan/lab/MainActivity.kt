@@ -35,6 +35,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.kitsunescan.lab.tools.RepeatBenchmark
 import com.kitsunescan.restoration.*
 import kotlin.math.min
@@ -47,7 +49,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        lab = ViewModelProvider(this)[LabViewModel::class.java]
+        val factory = viewModelFactory { initializer { LabViewModel(application) } }
+        lab = ViewModelProvider(this, factory)[LabViewModel::class.java]
         setContent { MaterialTheme { LabWorkspace(lab) } }
     }
 
@@ -203,6 +206,7 @@ private fun ProcessingPage(vm: LabViewModel, openImage: () -> Unit, openModel: (
                 OutlinedButton(enabled = vm.available, onClick = vm::releaseModelSession) { Text("释放模型 Session") }
             }
         }
+        if (vm.grid?.valid == false) Text("推理尺寸超过1200万像素，请调整图像尺寸组。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.canClear && !vm.hasCache) OutlinedButton(onClick = vm::clearResult) { Text("清理结果") }
             Button(enabled = vm.canRun, onClick = { vm.start() }, modifier = Modifier.weight(1f)) { Text("开始处理") }
@@ -264,6 +268,10 @@ private fun ResultPage(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
                 TextButton(onClick = { vm.navigate(0) }) { Text("返回处理配置") }
             }
         }
+        return
+    }
+    if (vm.fullscreen) {
+        ComparisonArea(vm, Modifier.fillMaxSize().padding(4.dp))
         return
     }
     BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp)) {
@@ -370,20 +378,13 @@ private fun ExperimentPage(vm: LabViewModel) {
         if (!vm.config.reuseSession) Text("请在运行环境开启 Session 复用。")
         if (vm.benchmarkRequested > 0) {
             Text("完成 ${rounds.size}/${vm.benchmarkRequested} 轮", style = MaterialTheme.typography.titleMedium)
-            val warm = rounds.filter { it.sessionHit }.map { it.totalMs }.sorted()
+            val stats = labBenchmarkSummary(rounds)
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("首轮总耗时：${rounds.firstOrNull()?.let { "${it.totalMs} ms" } ?: "—"}")
-                    if (warm.isNotEmpty()) {
-                        val median = if (warm.size % 2 == 1) warm[warm.size / 2].toDouble() else (warm[warm.size / 2 - 1].toDouble() + warm[warm.size / 2]) / 2
-                        Text("热启动均值：${String.format(Locale.ROOT, "%.1f", warm.average())} ms")
-                        Text("热启动中位 / 最大：${String.format(Locale.ROOT, "%.1f", median)} / ${warm.last()} ms")
-                    } else Text("暂无 Session 复用轮。")
-                    Text("PSS 采样峰值：${rounds.maxOfOrNull { it.peakPssMiB }?.let { "$it MiB" } ?: "—"}（非连续峰值）")
-                    Text("Session 命中：${rounds.count { it.sessionHit }}/${rounds.size}")
+                    stats.forEach { Text(it) }
                 }
             }
-            CopyText("复制本次压测摘要", RepeatBenchmark.summary(rounds, vm.benchmarkRequested))
+            CopyText("复制本次压测摘要", stats.joinToString("\n") + "\n\n" + RepeatBenchmark.summary(rounds, vm.benchmarkRequested))
             rounds.forEachIndexed { i, r -> Text("#${i + 1} ${if (r.sessionHit) "复用" else "新建"} · ${r.totalMs} ms · ORT ${r.runMs} ms · ${r.peakPssMiB} MiB") }
         }
     }
