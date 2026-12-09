@@ -27,6 +27,8 @@ class MainActivity : Activity() {
     private var busy = false
     private var model: File? = null
     private var modelHash = ""
+    private var loadedModelTile: Int? = null
+    private lateinit var modelTileSummary: TextView
     private var image: Uri? = null
     private var currentBaseBitmap: Bitmap? = null
     private var output: RestorationOutput? = null
@@ -154,19 +156,21 @@ class MainActivity : Activity() {
         }
         fun number(s: String) = EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; setText(s); layout.addView(this) }
         text("STRnet2 Android Lab · V0.2.1 引擎契约与输入网格对齐")
+        text("01 图片与模型")
+        text("待导入模型分块尺寸（256 / 512）")
+        tile = spinner(listOf("256", "512"), 1)
+        modelTileSummary = text("当前模型分块：未加载")
         modelButton = button("导入 ONNX 模型") { pick(1, "application/octet-stream") }
         encryptedButton = button("导入加密模型 ZIP") { pick(4, "application/zip") }
         imageButton = button("选择图片") { pick(2, "image/*") }
-        text("处理配置（ProcessingProfile）")
-        text("分块大小（与模型对应）"); tile = spinner(listOf("256", "512"), 1)
+        text("02 图像尺寸")
         text("基础图像最长边（仅 Lab 解码阶段）"); edge = spinner(listOf("原始", "2400", "1600", "1200"), 0)
         text("推理放大倍率（输出强制还原至基础图尺寸）"); scale = spinner(listOf("原始 (1×)", "1.5×", "2×", "2.5×"), 0)
         text("放大/还原插值"); interpolation = spinner(listOf("Bicubic", "Lanczos4"), 0)
+        text("03 图像预处理")
         scaleWindow = CheckBox(this).apply { text = "高斯窗口随放大倍率调整"; layout.addView(this) }
         text("高斯局部窗口（11–151 奇数）"); window = number("101")
         text("二值化偏移"); offset = number("10")
-        text("AI 画质参数（改变推理配置需重新处理）")
-        mirror = CheckBox(this).apply { text = "水平镜像双次推理"; layout.addView(this) }
         colorEnabled = CheckBox(this).apply { text = "彩笔预擦除（可能擦除彩色印刷内容）"; layout.addView(this) }
         text("彩笔颜色"); colorColors = spinner(listOf("红色", "蓝色", "红蓝"), 2)
         text("彩笔检测方法"); colorMethod = spinner(InkDetection.entries.map { it.name }, InkDetection.COMBINED.ordinal)
@@ -180,10 +184,12 @@ class MainActivity : Activity() {
             })
         }
         text("彩笔掩膜扩张（推理像素）"); colorDilation = spinner(listOf("0", "1", "2", "3"), 0)
+        text("04 AI 推理（分块使用当前已加载模型）")
+        mirror = CheckBox(this).apply { text = "水平镜像双次推理"; layout.addView(this) }
         val libs = File(applicationInfo.nativeLibraryDir)
         val dspSetup = runCatching { Backend.configureDspPath(libs.absolutePath) }.exceptionOrNull()
         backends = Backend.available(libs.absolutePath)
-        text("运行配置（RuntimeConfig）")
+        text("05 运行环境")
         text("推理后端（实际执行结果见日志）")
         backend = spinner(backends.map { it.label }, 0)
         strict = CheckBox(this).apply { text = "严格禁止 CPU 回退（加速后端）"; layout.addView(this) }
@@ -340,6 +346,7 @@ class MainActivity : Activity() {
         if (existing.isFile && previousHash != null) {
             model = existing; modelHash = previousHash
             val previousTile = getPreferences(MODE_PRIVATE).getInt("modelTile", 512)
+            loadedModelTile = previousTile
             tile.setSelection(if (previousTile == 256) 0 else 1)
             status.text = "已恢复上次模型 SHA256: $previousHash"
         }
@@ -359,6 +366,7 @@ class MainActivity : Activity() {
             threshold.removeCallbacks(adjustment)
             threshold.post(adjustment)
         }
+        modelTileSummary.text = "当前模型分块：${loadedModelTile?.toString() ?: "未加载"}"
         val editable = available && retained == null
         listOf(tile, edge, scale, interpolation, scaleWindow, window, offset, threads, backend, strict, blend, samples, reuseSession, mirror, colorEnabled).forEach { it.isEnabled = editable }
         listOf(colorColors, colorMethod, colorStrength, colorDilation).forEach { it.isEnabled = editable && colorEnabled.isChecked }
@@ -634,7 +642,7 @@ class MainActivity : Activity() {
                 val hash = contentResolver.openInputStream(uri)!!.use { ModelFiles.importModel(it, file, block, password) }
                 runOnUiThread {
                     clearRunArtifacts()
-                    model = file; modelHash = hash
+                    model = file; modelHash = hash; loadedModelTile = block
                     getPreferences(MODE_PRIVATE).edit().putString("modelHash", hash).putInt("modelTile", block).apply()
                     status.text = "模型 SHA256: $hash"; controls(false)
                 }
@@ -678,7 +686,7 @@ class MainActivity : Activity() {
     private fun start(repeat: Int = 1) {
         val file = model ?: return
         val uri = image ?: return
-        val block = tile.selectedItem.toString().toInt()
+        val block = loadedModelTile ?: return
         val maxEdge = edge.selectedItem.toString().toIntOrNull() ?: 0
         val factor = ProcessingProfile.SUPPORTED_SCALES[scale.selectedItemPosition]
         val method = ScaleInterpolation.values()[interpolation.selectedItemPosition]
