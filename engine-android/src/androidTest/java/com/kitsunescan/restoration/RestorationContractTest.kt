@@ -34,6 +34,51 @@ class RestorationContractTest {
         inst.context.assets.open("generated/$name").use { requireNotNull(BitmapFactory.decodeStream(it)) }
 
     @Test
+    fun optionalBinarizationPreservesRgbModelInputAndRecompositionBase() {
+        val source = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+        val color = android.graphics.Color.rgb(110, 155, 210)
+        source.eraseColor(color)
+        val model = copyAssetModel("strnet2-256.onnx", "optional-binarization.onnx")
+        try {
+            AndroidRestorationEngine().use { engine ->
+                val profile = ProcessingProfile.experimental()
+                val runtime = RuntimeConfig(threads = 2)
+                for (enabled in listOf(true, false)) {
+                    var diag: RestorationDiagnostics? = null
+                    val snapshot = engine.restoreRecomposable(model, source, profile, runtime,
+                        experimental = ExperimentalRestorationOptions(
+                            quality = QualityInferenceOptions(binarizationEnabled = enabled)),
+                        onDiagnostics = { diag = it })
+                    try {
+                        val diagnostics = checkNotNull(diag)
+                        val expected = if (enabled) android.graphics.Color.WHITE else color
+                        assertEquals(expected, diagnostics.modelInput.getPixel(12, 12))
+                        assertEquals(enabled, diagnostics.inferenceOptions.binarizationEnabled)
+                        assertEquals(enabled, snapshot.initialOutput.binaryReference != null)
+                        val input = snapshot.copyInferenceImage(QualityImage.MODEL_INPUT, QualityComposition())
+                        try { assertTrue(input.sameAs(diagnostics.modelInput)) } finally { input.recycle() }
+                        val policy = QualityComposition(AiOutputMode.MASKED, 1f)
+                        val result = snapshot.copyInferenceImage(QualityImage.COMPOSED, policy)
+                        val mask = snapshot.copyInferenceImage(QualityImage.THRESHOLD_MASK, policy)
+                        try {
+                            for (y in 0 until source.height) for (x in 0 until source.width) {
+                                val expectedPixel = if (mask.getPixel(x, y) == android.graphics.Color.WHITE)
+                                    diagnostics.inferenceRaw.getPixel(x, y) else expected
+                                assertEquals(expectedPixel, result.getPixel(x, y))
+                            }
+                        } finally { result.recycle(); mask.recycle() }
+                    } finally {
+                        snapshot.initialOutput.bitmap.recycle()
+                        snapshot.close()
+                        diag?.dispose()
+                    }
+                }
+                assertEquals(color, source.getPixel(12, 12))
+            }
+        } finally { model.file.delete(); source.recycle() }
+    }
+
+    @Test
     fun allScalesUnconditionallyRestoreExactInputGridDimensions() {
         val source = decodeSource("256-source.png")
         val model = copyAssetModel("strnet2-256.onnx", "contract-scales.onnx")

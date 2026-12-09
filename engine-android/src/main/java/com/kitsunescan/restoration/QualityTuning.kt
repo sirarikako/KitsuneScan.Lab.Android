@@ -25,7 +25,8 @@ data class RestorationOptions(
 @ExperimentalRestorationApi
 data class QualityInferenceOptions(
     val mirror: MirrorEnhancement = MirrorEnhancement.NONE,
-    val color: ColorPreeraseOptions = ColorPreeraseOptions()
+    val color: ColorPreeraseOptions = ColorPreeraseOptions(),
+    val binarizationEnabled: Boolean = true
 )
 
 data class ResidualCleanupOptions(
@@ -146,15 +147,17 @@ internal class QualityArtifacts(
     private val restored: IntArray,
     private val score: FloatArray,
     val width: Int,
-    val height: Int
+    val height: Int,
+    private val rgbInput: IntArray? = null
 ) {
     init {
+        require(rgbInput == null || rgbInput.size == binary.size)
         require(width > 0 && height > 0 && width.toLong() * height == binary.size.toLong())
         require(binary.size == restored.size && binary.size == score.size)
     }
 
     fun evaluate(policy: QualityComposition, cancelled: () -> Boolean): QualityEvaluation =
-        QualityEvaluation(binary, restored, score, width, height, policy, cancelled)
+        QualityEvaluation(binary, restored, score, width, height, policy, cancelled, rgbInput = rgbInput)
 
     fun render(kind: QualityImage, policy: QualityComposition, cancelled: () -> Boolean, maxEdge: Int = 0): Bitmap =
         evaluate(policy, cancelled).render(kind, maxEdge)
@@ -306,6 +309,8 @@ internal object QualityAlgorithms {
         }
 
     const val INK_LUMA_THRESHOLD = QualityDiagnosticsContract.INK_LUMA_THRESHOLD
+    fun isInputInk(luma: Byte): Boolean = (luma.toInt() and 255) < INK_LUMA_THRESHOLD
+
     fun luma(argb: Int): Int =
         (77 * ((argb ushr 16) and 255) + 150 * ((argb ushr 8) and 255) + 29 * (argb and 255) + 128) ushr 8
 

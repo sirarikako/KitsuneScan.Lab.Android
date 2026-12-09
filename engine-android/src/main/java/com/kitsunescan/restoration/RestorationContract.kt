@@ -821,7 +821,7 @@ class AndroidRestorationEngine internal constructor(
 
                     val scaleReport = "输入图 ${source.width}×${source.height} → 推理 ${scaled.width}×${scaled.height} → 输出 ${finalOutput.width}×${finalOutput.height} | " +
                         "${profile.scale}× | ${if (scaled === source) "无插值" else profile.interpolation.name} | " +
-                        "窗口 ${profile.window} → $effectiveWindow | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
+                        (if (quality.binarizationEnabled) "窗口 ${profile.window} → $effectiveWindow" else "二值化关闭 · RGB 实验输入") + " | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
                     val fullLog = "$scaleReport\n${raw.log}" +
                         "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold} · 强制擦白阈值: ${composition.hardEraseThreshold} · AI 扩张: ${composition.expansionMode.name}/${composition.dilationRadius}px (推理网格)/${composition.expansionTarget.name}" +
                         "\n连通扩张: seed=${composition.connectedSeedThreshold}, candidate=${composition.connectedCandidateThreshold}, effectiveDistance=${composition.effectiveConnectedMaxDistance}px, nearInk=${composition.connectedRestrictNearOriginalInk}" +

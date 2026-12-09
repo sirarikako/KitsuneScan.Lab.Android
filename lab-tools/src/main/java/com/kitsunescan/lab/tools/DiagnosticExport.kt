@@ -67,7 +67,16 @@ class DiagnosticExport(
             else "resampled_color_at_inference_resolution"
         )
         put("base_original_available", baseOriginal != null)
-        put("model_input_semantics", "gaussian_adaptive_binary_replicated_to_rgb")
+        val binarized = diagnostics.inferenceOptions.binarizationEnabled
+        put("binarization_enabled", binarized)
+        put("model_input_semantics", if (binarized) "gaussian_adaptive_binary_replicated_to_rgb" else "rgb_uint8_normalized_float01_without_binarization")
+        put("input_ink_semantics", if (binarized) "binary_black" else "model_input_luma_lt_${QualityDiagnosticsContract.INK_LUMA_THRESHOLD}")
+        if (!binarized) {
+            put("window", JSONObject.NULL)
+            put("offset", JSONObject.NULL)
+            put("base_window", JSONObject.NULL)
+            put("scale_window", false)
+        }
         put("ai_raw_semantics", "full_stitched_restored_rgb_uint8_at_inference_resolution")
         put("score_semantics", "channel_mean_clamped_weighted_blended_uint8_0_255_not_calibrated_probability")
         put("score_float_available", retained != null)
@@ -226,8 +235,12 @@ class DiagnosticExport(
         j.put("mask_coverage", JSONObject().apply { s.maskPixels.forEach { (kind, count) ->
             put(kind.name, count.toDouble() / area)
         } })
-        j.put("actual_erased_mask_semantics", "binary_black_and_composed_luma_gte_${QualityDiagnosticsContract.INK_LUMA_THRESHOLD}")
-        j.put("added_ink_mask_semantics", "binary_white_and_composed_luma_lt_${QualityDiagnosticsContract.INK_LUMA_THRESHOLD}")
+        val threshold = QualityDiagnosticsContract.INK_LUMA_THRESHOLD
+        val binarized = diagnostics.inferenceOptions.binarizationEnabled
+        val ink = if (binarized) "binary_black" else "model_input_luma_lt_$threshold"
+        val background = if (binarized) "binary_white" else "model_input_luma_gte_$threshold"
+        j.put("actual_erased_mask_semantics", "${ink}_and_composed_luma_gte_$threshold")
+        j.put("added_ink_mask_semantics", "${background}_and_composed_luma_lt_$threshold")
         if (QualityImage.REPLACEMENT_MASK in s.maskPixels) j.put("ai_replacement_mask_semantics", "effective_ai_replacement_excluding_hard_erase")
         if (QualityImage.HARD_ERASE_MASK in s.maskPixels) j.put("ai_hard_erase_mask_semantics", "effective_force_white")
         if (QualityImage.EXPANDED_MASK in s.maskPixels) j.put("ai_expanded_mask_semantics", "union_of_expanded_selected_target_masks_including_seeds")

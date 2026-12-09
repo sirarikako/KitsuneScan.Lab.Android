@@ -98,6 +98,8 @@ internal object Engine {
         val gray = Mat()
         val binary = Mat()
         val input = ByteArray(n)
+        // RGB is retained only for the non-binary experiment. The byte grid carries luma for ink evidence.
+        val rgbInput = if (quality.binarizationEnabled) null else IntArray(n)
         val pre = if (diagnostics) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) else null
         val previewRgba = Mat()
         var colorResult: ColorPreerase.Result? = null
@@ -105,20 +107,37 @@ internal object Engine {
         try {
             Utils.bitmapToMat(source, rgba)
             colorResult = ColorPreerase.apply(rgba, quality.color, diagnostics, cancelled, ::sample)
-            Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-            Imgproc.adaptiveThreshold(
-                gray,
-                binary,
-                THRESHOLD_WHITE.toDouble(),
-                Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
-                Imgproc.THRESH_BINARY,
-                window,
-                offset.toDouble()
-            )
-            binary.get(0, 0, input)
-            if (pre != null) {
-                Imgproc.cvtColor(binary, previewRgba, Imgproc.COLOR_GRAY2RGBA)
-                Utils.matToBitmap(previewRgba, pre)
+            if (rgbInput == null) {
+                Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+                Imgproc.adaptiveThreshold(
+                    gray,
+                    binary,
+                    THRESHOLD_WHITE.toDouble(),
+                    Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
+                    Imgproc.THRESH_BINARY,
+                    window,
+                    offset.toDouble()
+                )
+                binary.get(0, 0, input)
+                if (pre != null) {
+                    Imgproc.cvtColor(binary, previewRgba, Imgproc.COLOR_GRAY2RGBA)
+                    Utils.matToBitmap(previewRgba, pre)
+                }
+            } else {
+                val row = ByteArray(w * 4)
+                for (y in 0 until h) {
+                    check()
+                    check(rgba.get(y, 0, row) == row.size)
+                    for (x in 0 until w) {
+                        val k = x * 4
+                        val i = y * w + x
+                        val pixel = (0xff shl 24) or ((row[k].toInt() and 255) shl 16) or
+                            ((row[k + 1].toInt() and 255) shl 8) or (row[k + 2].toInt() and 255)
+                        rgbInput[i] = pixel
+                        input[i] = QualityAlgorithms.luma(pixel).toByte()
+                    }
+                    pre?.setPixels(rgbInput, y * w, w, 0, y, w, 1)
+                }
             }
         } catch (t: Throwable) {
             pre?.recycle()
@@ -132,7 +151,7 @@ internal object Engine {
             previewRgba.release()
         }
         val reference = try {
-            BinaryReference.fromThreshold(input, w, h, referenceWidth, referenceHeight, cancelled)
+            if (quality.binarizationEnabled) BinaryReference.fromThreshold(input, w, h, referenceWidth, referenceHeight, cancelled) else null
         } catch (failure: Throwable) {
             pre?.recycle()
             colorResult?.mask?.recycle()
@@ -207,11 +226,19 @@ internal object Engine {
                                 val sy = (y + py - halo).coerceIn(0, h - 1)
                                 for (px in 0 until tile) {
                                     val sx = (x + px - halo).coerceIn(0, w - 1)
-                                    val v = (input[sy * w + sx].toInt() and 255) / 255f
+                                    val i = sy * w + sx
                                     val p = py * tile + px
-                                    patch[p] = v
-                                    patch[p + area] = v
-                                    patch[p + 2 * area] = v
+                                    if (rgbInput == null) {
+                                        val v = (input[i].toInt() and 255) / 255f
+                                        patch[p] = v
+                                        patch[p + area] = v
+                                        patch[p + 2 * area] = v
+                                    } else {
+                                        val pixel = rgbInput[i]
+                                        patch[p] = ((pixel ushr 16) and 255) / 255f
+                                        patch[p + area] = ((pixel ushr 8) and 255) / 255f
+                                        patch[p + 2 * area] = (pixel and 255) / 255f
+                                    }
                                 }
                             }
                             direct.clear()
@@ -345,7 +372,7 @@ internal object Engine {
         sample()
         val totalMs = SystemClock.elapsedRealtime() - started
         val log = "${backend.label} | FP32 模型 | ${w}×${h} | tile=$tile | threads=$threads\n" +
-            "高斯窗口=$window 偏移=$offset | halo=$halo blend\n" +
+            (if (quality.binarizationEnabled) "高斯窗口=$window 偏移=$offset" else "二值化关闭 · RGB 实验输入") + " | halo=$halo blend\n" +
             "Session: ${if (sessionHit) "复用" else "新建"} · 模型加载 ${loadMs}ms · 预处理 ${prepMs}ms\n" +
             "推理及融合 ${inferMs}ms · 总计 ${totalMs}ms · $done 块\n" +
             "镜像增强: ${quality.mirror.name} · 模型执行 ${done * if (mirrored) 2 else 1} 次\n" +
@@ -374,8 +401,8 @@ internal object Engine {
             sessionHit = sessionHit,
             providers = checkNotNull(trace).providers.toMap(),
             binaryReference = reference,
-            whiteBackground = THRESHOLD_WHITE,
-            qualityArtifacts = floatScores?.let { QualityArtifacts(input, pixels, it, w, h) },
+            whiteBackground = if (quality.binarizationEnabled) THRESHOLD_WHITE else null,
+            qualityArtifacts = floatScores?.let { QualityArtifacts(input, pixels, it, w, h, rgbInput) },
             modelRunCount = done * if (mirrored) 2 else 1,
             colorMask = colorResult?.mask,
             colorResult = colorResult?.repaired
