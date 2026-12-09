@@ -249,9 +249,6 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
     private fun selectedComposition() = QualityComposition(AiOutputMode.entries[modeIndex], thresholdStep / 20f)
     private fun runOnUiThread(block: () -> Unit) { handler.post { block() } }
-    private fun decodeTargetSize(w: Int, h: Int, maxEdge: Int): Pair<Int, Int> =
-        labGrid(w, h, maxEdge, 1.0).let { it.baseWidth to it.baseHeight }
-
     private fun displayPreview(source: Bitmap): Bitmap {
         val ratio = min(1.0, 1600.0 / max(source.width, source.height))
         val preview = Bitmap.createScaledBitmap(source, max(1, (source.width * ratio).roundToInt()),
@@ -291,7 +288,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun selectImage(uri: Uri) {
-        if (!available) return
+        if (!editable) return
         clearRunArtifacts()
         image = uri
         sourceSize = null
@@ -472,7 +469,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun importModel(uri: Uri, password: CharArray?) {
-        if (!available) { password?.fill('\u0000'); return }
+        if (!editable) { password?.fill('\u0000'); return }
         val block = config.importTile
         controls(true, false)
         executor.execute {
@@ -599,14 +596,12 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     val h = info.size.height
                     decodedWidth = w
                     decodedHeight = h
-                    val (bw, bh) = decodeTargetSize(w, h, maxEdge)
-                    val infW = (bw * factor).roundToInt()
-                    val infH = (bh * factor).roundToInt()
-                    require(infW.toLong() * infH <= OutputGrid.MAX_INFERENCE_PIXELS) {
-                        "放大后 ${infW}×${infH} 超过1200万像素，请降低倍率或基础最长边"
+                    val actual = labGrid(w, h, maxEdge, factor)
+                    require(actual.valid) {
+                        "放大后 ${actual.inferenceWidth}×${actual.inferenceHeight} 超过1200万像素，请降低倍率或基础最长边"
                     }
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.setTargetSize(bw, bh)
+                    decoder.setTargetSize(actual.baseWidth, actual.baseHeight)
                 }
                 // Flatten transparency against white, as PC Lab does.
                 val flattened = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)

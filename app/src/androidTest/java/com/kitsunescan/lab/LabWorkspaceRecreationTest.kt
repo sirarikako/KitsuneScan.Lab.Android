@@ -159,6 +159,33 @@ class LabWorkspaceRecreationTest {
         }
     }
 
+    @Test
+    fun imageSizeUsesExifOrientedGrid() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("oriented-", ".jpg", context.cacheDir)
+        val bitmap = Bitmap.createBitmap(40, 60, Bitmap.Config.ARGB_8888)
+        try {
+            file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+            android.media.ExifInterface(file.absolutePath).apply {
+                setAttribute(android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90.toString())
+                saveAttributes()
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { it.lab.selectImage(Uri.fromFile(file)) }
+                awaitIdle(scenario)
+                scenario.onActivity {
+                    assertEquals(it.lab.status, 60 to 40, it.lab.sourceSize)
+                    assertEquals(60, it.lab.grid?.sourceWidth)
+                    assertEquals(40, it.lab.grid?.sourceHeight)
+                }
+            }
+        } finally {
+            bitmap.recycle()
+            file.delete()
+        }
+    }
+
     private fun awaitIdle(scenario: ActivityScenario<MainActivity>) {
         val deadline = SystemClock.elapsedRealtime() + 90_000L
         var idle = false
