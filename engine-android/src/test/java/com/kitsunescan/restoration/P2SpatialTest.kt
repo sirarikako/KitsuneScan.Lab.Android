@@ -118,6 +118,85 @@ class P2SpatialTest {
         assertEquals(black,eval(binary,raw,score,w,noise.copy(noiseCleanup=noise.noiseCleanup.copy(maxNoiseArea=2))).composed(18))
     }
 
+    /** Independent test-only queue BFS: no frontier bounding box or byte layer flags. */
+    private fun referenceDistances(w: Int, h: Int, seeds: BooleanArray, limit: Int,
+                                   allow: (Int) -> Boolean): IntArray {
+        val dist = IntArray(w*h) { -1 }
+        val queue = java.util.ArrayDeque<Int>()
+        for (i in seeds.indices) if (seeds[i]) {
+            dist[i] = 0
+            queue.addLast(i)
+        }
+        while (queue.isNotEmpty()) {
+            val i = queue.removeFirst()
+            if (dist[i] >= limit) continue
+            for (y in maxOf(0,i/w-1)..minOf(h-1,i/w+1)) {
+                for (x in maxOf(0,i%w-1)..minOf(w-1,i%w+1)) {
+                    val n = y*w+x
+                    if (dist[n] < 0 && allow(n)) {
+                        dist[n] = dist[i]+1
+                        queue.addLast(n)
+                    }
+                }
+            }
+        }
+        return dist
+    }
+
+    @Test fun boundedFrontierMatchesIndependentQueueBfs() {
+        val rng = kotlin.random.Random(25)
+        val levels = floatArrayOf(0f,0.1f,0.4f,0.6f,0.8f,1f)
+        for (w in listOf(1,2,3,7,31)) for (h in listOf(1,2,5,17)) repeat(50) {
+            val n = w*h
+            val binary = ByteArray(n) { if (rng.nextInt(4)==0) 0 else -1 }
+            val scores = FloatArray(n) { levels[rng.nextInt(levels.size)] }
+            val distance = rng.nextInt(1,13)
+            val base = BooleanArray(n) { scores[it] >= 0.5f }
+            val seeds = BooleanArray(n) { base[it] && scores[it] >= 0.8f }
+            for (restricted in listOf(false,true)) {
+                val policy = connected(distance,restricted)
+                val expected = referenceDistances(w,h,seeds,distance) { i ->
+                    scores[i] >= 0.1f && (!restricted ||
+                        (maxOf(0,i/w-1)..minOf(h-1,i/w+1)).any { y ->
+                            (maxOf(0,i%w-1)..minOf(w-1,i%w+1)).any { x -> binary[y*w+x] == 0.toByte() }
+                        })
+                }
+                val actual = SpatialCleanup.connectedExpansion(binary,scores,w,h,policy,{base[it]},{false})
+                assertArrayEquals("connected ${w}x${h}, distance=$distance, restricted=$restricted",
+                    ByteArray(n) { if (base[it] || expected[it]>=0) -1 else 0 },actual)
+            }
+            val raw = IntArray(n) { if (rng.nextInt(4)==0) white else black }
+            val rawSeeds = BooleanArray(n) { binary[it]==0.toByte() && raw[it]==white }
+            val expected = referenceDistances(w,h,rawSeeds,distance) { true }
+            val actual = SpatialCleanup.aiErasedNeighborhood(binary,raw,w,h,distance) { false }
+            if (rawSeeds.any { it }) assertArrayEquals("raw neighborhood ${w}x${h}, distance=$distance",
+                ByteArray(n) { (expected[it]+1).toByte() },actual)
+            else assertNull(actual)
+        }
+    }
+
+    @Test fun sparseFrontierBoundaryAndCancellationDuringGrowth() {
+        val w=41; val h=37; val n=w*h
+        val binary=ByteArray(n){-1}
+        val raw=IntArray(n){black}
+        val seeds=listOf(0,18*w+20)
+        for (i in seeds) { binary[i]=0; raw[i]=white }
+        val near=checkNotNull(SpatialCleanup.aiErasedNeighborhood(binary,raw,w,h,12){false})
+        assertEquals(13*13+25*25,near.count { it!=0.toByte() })
+        val expected=referenceDistances(w,h,BooleanArray(n){it in seeds},12){true}
+        assertArrayEquals(ByteArray(n){(expected[it]+1).toByte()},near)
+        var checks=0
+        assertThrows(CancellationException::class.java) {
+            SpatialCleanup.aiErasedNeighborhood(binary,raw,w,h,12){++checks>h}
+        }
+        checks=0
+        val score=FloatArray(n){0.2f}
+        for (i in seeds) score[i]=0.9f
+        assertThrows(CancellationException::class.java) {
+            SpatialCleanup.connectedExpansion(binary,score,w,h,connected(12),{score[it]>=0.5f},{++checks>h})
+        }
+    }
+
     @Test fun deterministicAndCancellation() {
         val n=1024
         val b=ByteArray(n)

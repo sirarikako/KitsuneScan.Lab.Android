@@ -4,8 +4,8 @@ import java.util.concurrent.CancellationException
 
 /**
  * P2 spatial operations. A breadth-first layer is encoded directly in a ByteArray,
- * so even a 12MP frontier never allocates a 12MP IntArray queue. Full scans are
- * bounded by the configured distance; each layer only consumes the previous layer.
+ * so even a 12MP frontier never allocates a 12MP IntArray queue. Each layer scans
+ * only the bounding rectangle of its frontier and consumes the previous layer.
  * Component traversal uses parent-direction bytes instead of an unbounded stack.
  */
 @OptIn(ExperimentalRestorationApi::class)
@@ -35,16 +35,21 @@ internal object SpatialCleanup {
     fun connectedExpansion(binary: ByteArray, score: FloatArray, width: Int, height: Int,
         policy: QualityComposition, base: (Int) -> Boolean, cancelled: () -> Boolean): ByteArray {
         val state = ByteArray(binary.size)
-        var seeds = false
+        var minX = width; var maxX = -1
+        var minY = height; var maxY = -1
         for (y in 0 until height) {
             check(cancelled)
             for (i in y*width until (y+1)*width) if (base(i)) {
                 val seed = score[i] >= policy.connectedSeedThreshold
                 state[i] = (BASE or if (seed) 1 else 0).toByte()
-                if (seed) seeds = true
+                if (seed) {
+                    val x = i-y*width
+                    minX = minOf(minX, x); maxX = maxOf(maxX, x)
+                    minY = minOf(minY, y); maxY = maxOf(maxY, y)
+                }
             }
         }
-        if (seeds) grow(state, width, height, policy.connectedMaxDistance, cancelled) { i ->
+        if (maxX >= 0) grow(state, width, height, policy.connectedMaxDistance, minX, maxX, minY, maxY, cancelled) { i ->
             score[i] >= policy.connectedCandidateThreshold &&
                 (!policy.connectedRestrictNearOriginalInk || nearOriginal(binary, width, height, i))
         }
@@ -59,28 +64,35 @@ internal object SpatialCleanup {
     fun aiErasedNeighborhood(binary: ByteArray, restored: IntArray, width: Int, height: Int,
         distance: Int, cancelled: () -> Boolean): ByteArray? {
         val state = ByteArray(binary.size)
-        var seeds = false
+        var minX = width; var maxX = -1
+        var minY = height; var maxY = -1
         for (y in 0 until height) {
             check(cancelled)
             for (i in y*width until (y+1)*width) {
                 if (binary[i] == 0.toByte() && QualityAlgorithms.luma(restored[i]) >= QualityAlgorithms.INK_LUMA_THRESHOLD) {
                     state[i] = 1
-                    seeds = true
+                    val x = i-y*width
+                    minX = minOf(minX, x); maxX = maxOf(maxX, x)
+                    minY = minOf(minY, y); maxY = maxOf(maxY, y)
                 }
             }
         }
-        if (!seeds) return null
-        grow(state, width, height, distance, cancelled) { true }
+        if (maxX < 0) return null
+        grow(state, width, height, distance, minX, maxX, minY, maxY, cancelled) { true }
         return state
     }
 
     private inline fun grow(state: ByteArray, width: Int, height: Int, distance: Int,
-        cancelled: () -> Boolean, candidate: (Int) -> Boolean) {
+        seedMinX: Int, seedMaxX: Int, seedMinY: Int, seedMaxY: Int,
+        noinline cancelled: () -> Boolean, candidate: (Int) -> Boolean) {
+        var minX = seedMinX; var maxX = seedMaxX
+        var minY = seedMinY; var maxY = seedMaxY
         for (layer in 1..distance) {
-            var changed = false
-            for (y in 0 until height) {
+            var nextMinX = width; var nextMaxX = -1
+            var nextMinY = height; var nextMaxY = -1
+            for (y in minY..maxY) {
                 check(cancelled)
-                for (x in 0 until width) {
+                for (x in minX..maxX) {
                     val i = y*width+x
                     if ((state[i].toInt() and 63) != layer) continue
                     for (ny in maxOf(0,y-1)..minOf(height-1,y+1)) {
@@ -89,13 +101,16 @@ internal object SpatialCleanup {
                             val old = state[n].toInt()
                             if ((old and 63) == 0 && candidate(n)) {
                                 state[n] = (old or (layer+1)).toByte()
-                                changed = true
+                                nextMinX = minOf(nextMinX, nx); nextMaxX = maxOf(nextMaxX, nx)
+                                nextMinY = minOf(nextMinY, ny); nextMaxY = maxOf(nextMaxY, ny)
                             }
                         }
                     }
                 }
             }
-            if (!changed) break
+            if (nextMaxX < 0) break
+            minX = nextMinX; maxX = nextMaxX
+            minY = nextMinY; maxY = nextMaxY
         }
     }
 
