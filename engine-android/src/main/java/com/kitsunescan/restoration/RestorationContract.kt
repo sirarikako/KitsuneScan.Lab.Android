@@ -618,6 +618,39 @@ class AndroidRestorationEngine internal constructor(
         return RecomposableRestoration(output, experimental.quality, experimental.composition, checkNotNull(captured))
     }
 
+    /** Initial output and previews share a single evaluation of the retained grid.
+     * The preview receiver owns every delivered Bitmap, including on failure.
+     */
+    @ExperimentalRestorationApi
+    @Synchronized
+    fun restoreRecomposableWithPreviews(
+        model: ModelPackage,
+        source: Bitmap,
+        profile: ProcessingProfile,
+        runtime: RuntimeConfig,
+        experimental: ExperimentalRestorationOptions,
+        kinds: List<QualityImage>,
+        maxEdge: Int = 1600,
+        onDiagnostics: ((RestorationDiagnostics) -> Unit)? = null,
+        cancelled: () -> Boolean = { false },
+        progress: (Int, Int) -> Unit = { _, _ -> },
+        onStatistics: ((QualityStatistics) -> Unit)? = null,
+        visitor: (QualityImage, Bitmap) -> Unit
+    ): RecomposableRestoration {
+        require(maxEdge > 0)
+        var captured: QualityArtifacts? = null
+        val output = restoreInternal(
+            model, source, profile, runtime, experimental.blendMode, experimental.sampleEvery,
+            onDiagnostics, cancelled, progress, experimental.quality, experimental.composition,
+            onArtifacts = { captured = it },
+            onEvaluation = { evaluated ->
+                for (kind in kinds.distinct()) visitor(kind, evaluated.render(kind, maxEdge))
+                onStatistics?.invoke(evaluated.statistics())
+            }
+        )
+        return RecomposableRestoration(output, experimental.quality, experimental.composition, checkNotNull(captured))
+    }
+
     @OptIn(ExperimentalRestorationApi::class)
     private fun restoreInternal(
         model: ModelPackage,
@@ -631,7 +664,8 @@ class AndroidRestorationEngine internal constructor(
         progress: (Int, Int) -> Unit,
         quality: QualityInferenceOptions = QualityInferenceOptions(),
         composition: QualityComposition = QualityComposition(),
-        onArtifacts: ((QualityArtifacts) -> Unit)? = null
+        onArtifacts: ((QualityArtifacts) -> Unit)? = null,
+        onEvaluation: ((QualityEvaluation) -> Unit)? = null
     ): RestorationOutput {
         guard()
         check(!closed) { "Engine closed" }
@@ -663,7 +697,7 @@ class AndroidRestorationEngine internal constructor(
             val scaled = InferenceScaleAdapter.resize(source, plan, profile.interpolation)
             val scaleMs = SystemClock.elapsedRealtime() - scaleStart
             val captureDiagnostics = onDiagnostics != null
-            val captureArtifacts = onArtifacts != null || composition.requiresArtifacts()
+            val captureArtifacts = onArtifacts != null || onEvaluation != null || composition.requiresArtifacts()
             var transferredScaledToDiagnostics = false
 
             try {
@@ -744,8 +778,11 @@ class AndroidRestorationEngine internal constructor(
                 var diagRaw: Bitmap? = null
                 try {
                     if (cancelled()) throw CancellationException("已取消")
+                    val evaluated = if (composition.requiresArtifacts() || onEvaluation != null) {
+                        checkNotNull(raw.qualityArtifacts).evaluate(composition, cancelled)
+                    } else null
                     composedInference = if (composition.requiresArtifacts()) {
-                        checkNotNull(raw.qualityArtifacts).render(QualityImage.COMPOSED, composition, cancelled)
+                        checkNotNull(evaluated).render(QualityImage.COMPOSED, 0)
                     } else raw.result
                     protectedInference = ContentProtection.apply(profile.contentProtection, composedInference)
                     val restoreStart = SystemClock.elapsedRealtime()
@@ -766,6 +803,8 @@ class AndroidRestorationEngine internal constructor(
                         "\n彩笔预擦除: ${quality.color.enabled} · 颜色: ${quality.color.colors.name} · 方法: ${quality.color.method.name} · 强度: ${quality.color.strength} · 扩张: ${quality.color.dilation}px (推理网格)" +
                         (fallback?.let { "\n自动回退原因: $it" } ?: "")
 
+                    onEvaluation?.invoke(checkNotNull(evaluated))
+                    if (cancelled()) throw CancellationException("已取消")
                     if (onDiagnostics != null) {
                         diagOriginal = if (scaled === source) {
                             checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false))

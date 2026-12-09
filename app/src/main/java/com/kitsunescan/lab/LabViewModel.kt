@@ -23,6 +23,19 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal enum class LabComparison(val label: String) {
+    INPUT_COMPOSED("二值模型输入 / 当前合成结果"),
+    INPUT_RAW("二值模型输入 / AI 原始结果"),
+    RAW_COMPOSED("AI 原始结果 / 当前合成结果"),
+    ORIGINAL_COLOR("彩色原图 / 彩笔预擦除"),
+    SCORE_THRESHOLD("手写分数 / 阈值掩膜"),
+    COLOR_MASK("彩笔检测掩膜 / 彩笔预擦除"),
+    BASE_FINAL("基础原图 / 最终输出"),
+    THRESHOLD_EXPANDED("原始阈值掩膜 / 处理后掩膜"),
+    SCORE_HARD("手写分数 / 强制擦白掩膜"),
+    INPUT_ERASED("二值模型输入 / 实际擦除掩膜")
+}
+
 internal data class LabConfig(
     val importTile: Int = 512,
     val maxEdge: Int = 0,
@@ -96,6 +109,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     private var comparisonPreviews by mutableStateOf<Map<String, Bitmap>>(emptyMap())
     private var composedPreview by mutableStateOf<Bitmap?>(null)
     private var maskPreview by mutableStateOf<Bitmap?>(null)
+    private var postPreviews by mutableStateOf<Map<QualityImage, Bitmap>>(emptyMap())
+    var qualityStatistics by mutableStateOf<QualityStatistics?>(null)
+        private set
     private var transientPreview by mutableStateOf<Pair<Bitmap, Bitmap>?>(null)
     private var displayBase by mutableStateOf<Bitmap?>(null)
     private var displayFinal by mutableStateOf<Bitmap?>(null)
@@ -134,10 +150,19 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         private set
     var benchmarkRequested by mutableStateOf(0)
         private set
-    var modeIndex by mutableStateOf(savedOptions.mode())
+    var selectedPolicy by mutableStateOf(savedOptions.composition())
         private set
-    var thresholdStep by mutableStateOf(savedOptions.threshold())
-        private set
+    val modeIndex get() = selectedPolicy.mode.ordinal
+    val thresholdStep get() = (selectedPolicy.handwritingThreshold * 20).roundToInt()
+    val hardEraseStep get() = (selectedPolicy.hardEraseThreshold * 20).roundToInt()
+    val radiusInputScale get() = output?.effectiveConfig?.let {
+        selectedPolicy.dilationRadius.toDouble() * it.inputWidth / it.inferenceWidth
+    }
+    val compositionSummary get() = selectedPolicy.let {
+        "${it.mode.name} / ${it.handwritingThreshold}" +
+            (if (it.mode == AiOutputMode.HYBRID) " / 擦白 ${it.hardEraseThreshold}" else "") +
+            (if (it.hasSpatialPostprocessing) " / 扩张 ${it.dilationRadius}px" else " / 无扩张")
+    }
     var compareIndex by mutableStateOf(savedOptions.comparison())
         private set
     var zoom by mutableStateOf(1f)
@@ -159,6 +184,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             "ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}" +
             (dsp?.let { "\nDSP 路径设置失败: ${it.message}" } ?: "")
         config = savedOptions.load(backends)
+        ensureComparison()
         val missing = savedOptions.missingBackend(backends)
         unavailableSavedBackend = missing
         val previousHash = preferences.getString("modelHash", null)
@@ -212,11 +238,14 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
     val canRun get() = editable && unavailableSavedBackend == null && loadedModelTile != null && sourceSize != null && grid?.valid == true
     val canAdjust get() = !busy && hasCache && !destroyed
-    val comparisonNames = listOf(
-        "二值模型输入 / 当前合成结果", "二值模型输入 / AI 原始结果",
-        "AI 原始结果 / 当前合成结果", "彩色原图 / 彩笔预擦除",
-        "手写分数 / 阈值掩膜", "彩笔检测掩膜 / 彩笔预擦除", "基础原图 / 最终输出"
-    )
+    val comparisonNames = LabComparison.entries.map { it.label }
+    val availableComparisons get() = LabComparison.entries.filter {
+        when (it) {
+            LabComparison.THRESHOLD_EXPANDED -> selectedPolicy.mode != AiOutputMode.FULL
+            LabComparison.SCORE_HARD -> selectedPolicy.mode in listOf(AiOutputMode.HARD_ERASE, AiOutputMode.HYBRID)
+            else -> true
+        }
+    }
     val pair: Pair<Bitmap?, Bitmap?> get() {
         val images = comparisonPreviews
         return when (compareIndex) {
@@ -226,6 +255,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             4 -> images["score"] to (transientPreview?.second ?: maskPreview)
             5 -> images["colorMask"] to images["color"]
             6 -> displayBase to displayFinal
+            7 -> maskPreview to (postPreviews[QualityImage.EXPANDED_MASK] ?: postPreviews[QualityImage.REPLACEMENT_MASK] ?: postPreviews[QualityImage.HARD_ERASE_MASK])
+            8 -> images["score"] to postPreviews[QualityImage.HARD_ERASE_MASK]
+            9 -> images["input"] to postPreviews[QualityImage.ACTUAL_ERASED_MASK]
             else -> images["input"] to (transientPreview?.first ?: composedPreview)
         }
     }
@@ -246,16 +278,17 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         if (!editable) return
         config = LabConfig().copy(importTile = loadedModelTile ?: 512)
         unavailableSavedBackend = null
-        modeIndex = 0; thresholdStep = 10; compareIndex = 0
+        selectedPolicy = QualityComposition(); compareIndex = 0
         savedOptions.save(config, backends)
-        savedOptions.saveComposition(modeIndex, thresholdStep)
+        savedOptions.saveComposition(selectedPolicy)
         savedOptions.saveComparison(compareIndex)
         resetZoom()
         status = "已恢复默认实验参数；模型和图片保留"
     }
     fun navigate(target: Int) { finishThreshold(); page = target; fullscreen = false }
     fun showFullscreen(value: Boolean) { fullscreen = value && hasResult }
-    fun selectComparison(index: Int) { compareIndex = index; savedOptions.saveComparison(index); resetZoom() }
+    fun selectComparison(index: Int) { if (LabComparison.entries.getOrNull(index) !in availableComparisons) return; compareIndex = index; savedOptions.saveComparison(index); resetZoom() }
+    private fun ensureComparison() { if (LabComparison.entries[compareIndex] !in availableComparisons) { compareIndex = 0; savedOptions.saveComparison(0) } }
     fun resetZoom() { zoom = 1f; centerX = 0.5f; centerY = 0.5f }
     fun updateViewport(newZoom: Float, x: Float, y: Float) {
         zoom = newZoom.coerceIn(1f, 8f)
@@ -273,19 +306,45 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
     fun changeMode(index: Int) {
         if (!canAdjust || draggingThreshold) return
-        modeIndex = index
-        applyComposition()
+        val mode = AiOutputMode.entries.getOrNull(index) ?: return
+        updatePolicy(selectedPolicy.copy(mode = mode, hardEraseThreshold =
+            if (mode == AiOutputMode.HYBRID) maxOf(selectedPolicy.hardEraseThreshold, selectedPolicy.handwritingThreshold) else selectedPolicy.hardEraseThreshold))
     }
     fun changeThreshold(value: Int) {
         if (!canAdjust || modeIndex == 0) return
         if (thresholdStep == value) return
-        thresholdStep = value
+        val threshold = value.coerceIn(0, 20) / 20f
+        dragPolicy(selectedPolicy.copy(handwritingThreshold = threshold, hardEraseThreshold =
+            if (modeIndex == AiOutputMode.HYBRID.ordinal) maxOf(selectedPolicy.hardEraseThreshold, threshold) else selectedPolicy.hardEraseThreshold))
+    }
+    fun changeHardThreshold(value: Int) {
+        if (!canAdjust || modeIndex != AiOutputMode.HYBRID.ordinal) return
+        val threshold = value.coerceIn(0, 20) / 20f
+        dragPolicy(selectedPolicy.copy(hardEraseThreshold = threshold, handwritingThreshold = minOf(selectedPolicy.handwritingThreshold, threshold)))
+    }
+    fun changeExpansion(mode: AiMaskExpansionMode) {
+        if (canAdjust && !draggingThreshold) updatePolicy(selectedPolicy.copy(expansionMode = mode))
+    }
+    fun changeExpansionTarget(target: AiMaskExpansionTarget) {
+        if (canAdjust && !draggingThreshold) updatePolicy(selectedPolicy.copy(expansionTarget = target))
+    }
+    fun changeRadius(radius: Int) {
+        if (canAdjust) dragPolicy(selectedPolicy.copy(dilationRadius = radius.coerceIn(0, 8)), exactOnly = true)
+    }
+    private fun updatePolicy(policy: QualityComposition) {
+        selectedPolicy = policy
+        ensureComparison()
+        applyComposition()
+    }
+    private fun dragPolicy(policy: QualityComposition, exactOnly: Boolean = false) {
+        if (policy == selectedPolicy) return
+        selectedPolicy = policy
         draggingThreshold = true
         controls(false)
-        status = "阈值预览（松手后生成完整结果）"
+        status = if (exactOnly || policy.hasSpatialPostprocessing) "参数已调整，松手后精确合成" else "阈值预览（松手后生成完整结果）"
         previewGeneration.incrementAndGet()
         handler.removeCallbacks(dragAdjustment)
-        handler.postDelayed(dragAdjustment, 70)
+        if (!exactOnly && !policy.hasSpatialPostprocessing) handler.postDelayed(dragAdjustment, 70)
     }
     fun finishThreshold() {
         if (!draggingThreshold) return
@@ -310,7 +369,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             handler.post(adjustment)
         }
     }
-    private fun selectedComposition() = QualityComposition(AiOutputMode.entries[modeIndex], thresholdStep / 20f)
+    private fun selectedComposition() = selectedPolicy
     private fun runOnUiThread(block: () -> Unit) { handler.post { block() } }
     private fun displayPreview(source: Bitmap): Bitmap {
         val ratio = min(1.0, 1600.0 / max(source.width, source.height))
@@ -332,6 +391,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         comparisonPreviews = emptyMap()
         composedPreview = null
         maskPreview = null
+        postPreviews = emptyMap()
+        qualityStatistics = null
         displayBase = null
         displayFinal = null
         runParameters = null
@@ -454,19 +515,24 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    private fun previewKinds(policy: QualityComposition) =
+        listOf(QualityImage.COMPOSED, QualityImage.THRESHOLD_MASK) + policy.applicableMasks().filter { it != QualityImage.ADDED_INK_MASK }
+
     private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
         maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Pair<Bitmap, Bitmap> {
-        val composed = cache.copyPreviewImage(QualityImage.COMPOSED, policy, maxEdge = maxEdge, cancelled = stop)
+        val images = mutableMapOf<QualityImage, Bitmap>()
         try {
-            return composed to cache.copyPreviewImage(QualityImage.THRESHOLD_MASK, policy, maxEdge = maxEdge, cancelled = stop)
-        } catch (t: Throwable) { composed.recycle(); throw t }
+            cache.renderBatch(policy, listOf(QualityImage.COMPOSED, QualityImage.THRESHOLD_MASK), maxEdge, cancelled = stop) { kind, bitmap -> images[kind] = bitmap }
+            return images.getValue(QualityImage.COMPOSED) to images.getValue(QualityImage.THRESHOLD_MASK)
+        } catch (t: Throwable) { images.values.forEach { it.recycle() }; throw t }
     }
 
     private fun requestDragPreview() {
         val cache = retained ?: return
-        if (!draggingThreshold || busy || destroyed || previewRunning) return
+        if (!draggingThreshold || busy || destroyed || previewRunning || selectedPolicy.hasSpatialPostprocessing) return
         val ticket = previewGeneration.get()
         val policy = selectedComposition()
+        if (policy.hasSpatialPostprocessing) return
         previewRunning = true
         executor.execute {
             val images = try {
@@ -510,14 +576,15 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         status = "重新合成（不调用模型）…"
         executor.execute {
             var result: RestorationOutput? = null
-            var preview: Pair<Bitmap, Bitmap>? = null
+            val previews = mutableMapOf<QualityImage, Bitmap>()
+            var stats: QualityStatistics? = null
             var finalPreview: Bitmap? = null
             try {
-                val recomposed = cache.recompose(policy) { cancelled.get() }
+                val recomposed = cache.recomposeWithPreviews(policy, previewKinds(policy),
+                    cancelled = { cancelled.get() }, onStatistics = { stats = it }) { kind, bitmap -> previews[kind] = bitmap }
                 val out = recomposed.output
                 result = out
-                val images = makePreview(cache, policy)
-                preview = images
+                val images = previews.getValue(QualityImage.COMPOSED) to previews.getValue(QualityImage.THRESHOLD_MASK)
                 val finalImage = displayPreview(out.bitmap)
                 finalPreview = finalImage
                 val report = out.execution.diagnosticSummary + "\n重新合成 ${policy.mode.name} / ${policy.handwritingThreshold} · ${recomposed.recompositionMs}ms · 无模型执行"
@@ -525,15 +592,17 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     currentBaseBitmap?.takeIf { out.effectiveConfig.profile.scale > 1.0 }, cache, policy, recomposed.recompositionMs)
                 runOnUiThread {
                     if (destroyed) {
-                        out.bitmap.recycle(); images.first.recycle(); images.second.recycle(); finalImage.recycle()
+                        out.bitmap.recycle(); previews.values.forEach { it.recycle() }; finalImage.recycle()
                         return@runOnUiThread
                     }
                     val old = output
                     output = out
                     composition = policy
-                    savedOptions.saveComposition(policy.mode.ordinal, (policy.handwritingThreshold * 20).roundToInt())
+                    savedOptions.saveComposition(policy)
                     composedPreview = images.first
                     maskPreview = images.second
+                    postPreviews = previews.filterKeys { it != QualityImage.COMPOSED && it != QualityImage.THRESHOLD_MASK }
+                    qualityStatistics = stats
                     transientPreview = null
                     diagnosticExport = export
                     displayFinal = finalImage
@@ -541,16 +610,15 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     lastReport = report; status = report; controls(false)
                 }
                 result = null
-                preview = null
                 finalPreview = null
             } catch (t: Throwable) {
                 result?.bitmap?.recycle()
-                preview?.first?.recycle(); preview?.second?.recycle(); finalPreview?.recycle()
+                previews.values.forEach { it.recycle() }; finalPreview?.recycle()
                 runOnUiThread {
                     if (!destroyed) {
                         transientPreview = null
-                        modeIndex = composition.mode.ordinal
-                        thresholdStep = (composition.handwritingThreshold * 20).roundToInt()
+                        selectedPolicy = composition
+                        ensureComparison()
                         status = "重新合成失败：${t.message}"
                         controls(false)
                     }
@@ -695,8 +763,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         }
         cancelled.set(false)
         clearRunArtifacts()
-        modeIndex = policy.mode.ordinal
-        thresholdStep = (policy.handwritingThreshold * 20).roundToInt()
+        selectedPolicy = policy
+        ensureComparison()
         if (repeat > 1) {
             benchmarkRequested = repeat
             benchmarkRounds = emptyList()
@@ -775,11 +843,19 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                             status = "${if (repeat > 1) "第 $index/$repeat 轮 · " else ""}${chosen.label} 推理 $done / $total"
                         }
                     }
-                    val cache = if (index == repeat) restorationEngine.restoreRecomposable(
-                        model = modelPkg, source = flattened, profile = profile, runtime = runtime,
-                        experimental = experimental, onDiagnostics = { capturedDiagnostics = it },
-                        cancelled = { cancelled.get() }, progress = progress
-                    ) else null
+                    val initialPreviews = mutableMapOf<QualityImage, Bitmap>()
+                    var initialStats: QualityStatistics? = null
+                    val cache = if (index == repeat) try {
+                        restorationEngine.restoreRecomposableWithPreviews(
+                            model = modelPkg, source = flattened, profile = profile, runtime = runtime,
+                            experimental = experimental, kinds = previewKinds(policy),
+                            onDiagnostics = { capturedDiagnostics = it }, cancelled = { cancelled.get() },
+                            progress = progress, onStatistics = { initialStats = it }
+                        ) { kind, bitmap -> initialPreviews[kind] = bitmap }
+                    } catch (t: Throwable) {
+                        initialPreviews.values.forEach { it.recycle() }
+                        throw t
+                    } else null
                     val out = cache?.initialOutput ?: restorationEngine.restore(
                         model = modelPkg, source = flattened, profile = profile, runtime = runtime,
                         experimental = experimental, cancelled = { cancelled.get() }, progress = progress
@@ -837,12 +913,10 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                             put("exported_round", index)
                         }
                         val retainedResult = checkNotNull(cache)
-                        var preview: Pair<Bitmap, Bitmap>? = null
                         var staticPreviews: Map<String, Bitmap> = emptyMap()
                         var finalPreview: Bitmap? = null
                         try {
-                            val images = makePreview(retainedResult, policy)
-                            preview = images
+                            val images = initialPreviews.getValue(QualityImage.COMPOSED) to initialPreviews.getValue(QualityImage.THRESHOLD_MASK)
                             val comparisons = makeComparisonPreviews(diag)
                             staticPreviews = comparisons
                             val finalImage = displayPreview(out.bitmap)
@@ -855,7 +929,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                             runOnUiThread {
                                 if (destroyed) {
                                     retainedResult.close(); diag.dispose(); out.bitmap.recycle()
-                                    images.first.recycle(); images.second.recycle()
+                                    initialPreviews.values.forEach { it.recycle() }
                                     comparisons.values.forEach { it.recycle() }; finalImage.recycle()
                                     return@runOnUiThread
                                 }
@@ -865,6 +939,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                                 runParameters = parameters
                                 composedPreview = images.first
                                 maskPreview = images.second
+                                postPreviews = initialPreviews.filterKeys { it != QualityImage.COMPOSED && it != QualityImage.THRESHOLD_MASK }
+                                qualityStatistics = initialStats
                                 diagnostics = diag
                                 diagnosticExport = snapshot
                                 output = out
@@ -876,7 +952,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                             }
                         } catch (t: Throwable) {
                             retainedResult.close(); diag.dispose(); out.bitmap.recycle()
-                            preview?.first?.recycle(); preview?.second?.recycle()
+                            initialPreviews.values.forEach { it.recycle() }
                             staticPreviews.values.forEach { it.recycle() }; finalPreview?.recycle()
                             throw t
                         }

@@ -235,7 +235,7 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                 OutlinedButton(enabled = vm.available, onClick = vm::releaseModelSession) { Text("释放模型 Session") }
             }
         }
-        Text("本次合成：${if (vm.modeIndex == 0) "FULL" else "MASKED"} / ${String.format(Locale.ROOT, "%.2f", vm.thresholdStep / 20f)} · 自动记忆", style = MaterialTheme.typography.bodySmall)
+        Text("本次合成：${vm.compositionSummary} · 自动记忆", style = MaterialTheme.typography.bodySmall)
         TextButton(enabled = enabled, onClick = { confirmReset = true }) { Text("恢复默认参数") }
         vm.unavailableSavedBackend?.let { Text("上次后端 $it 不可用，请在运行环境重新选择。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         if (vm.grid?.valid == false) Text("推理尺寸超过1200万像素，请调整图像尺寸组。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -331,7 +331,7 @@ private fun ComparisonArea(vm: LabViewModel, modifier: Modifier) {
     val comparisonGrid = (left ?: right)?.let { it.width to it.height }
     val labels = vm.comparisonNames[vm.compareIndex].split(" / ")
     Column(modifier) {
-        Choice("比较图像（同一坐标网格）", vm.compareIndex, vm.comparisonNames.mapIndexed { i, n -> i to n }, true, onChange = vm::selectComparison)
+        Choice("比较图像（同一坐标网格）", vm.compareIndex, vm.availableComparisons.map { it.ordinal to it.label }, true, onChange = vm::selectComparison)
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(labels.first(), style = MaterialTheme.typography.labelSmall)
@@ -397,12 +397,40 @@ private fun ComparisonImage(bitmap: Bitmap?, label: String, vm: LabViewModel, mo
 @Composable
 private fun ResultControls(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
     HorizontalDivider()
-    Text("结果合成 · 无需 AI 推理", style = MaterialTheme.typography.titleSmall)
-    Choice("输出模式", vm.modeIndex, listOf(0 to "完整修复 FULL", 1 to "掩膜修复 MASKED"), vm.canAdjust, onChange = vm::changeMode)
-    Text("手写分数阈值：${String.format(Locale.ROOT, "%.2f", vm.thresholdStep / 20f)}" +
-        if (vm.modeIndex == 0) "（FULL 不生效）" else "（分数，非概率）")
-    Slider(vm.thresholdStep.toFloat() / 20f, { vm.changeThreshold((it * 20).roundToInt()) },
-        onValueChangeFinished = vm::finishThreshold, enabled = vm.canAdjust && vm.modeIndex != 0, steps = 19, valueRange = 0f..1f)
+    val policy = vm.selectedPolicy
+    Group("01 基础合成", vm.compositionSummary, true) {
+        Choice("输出模式", vm.modeIndex, listOf(0 to "完整修复 FULL", 1 to "掩膜修复 MASKED",
+            2 to "直接擦白 HARD_ERASE", 3 to "混合擦除 HYBRID"), vm.canAdjust, onChange = vm::changeMode)
+        Text("手写分数阈值：${String.format(Locale.ROOT, "%.2f", policy.handwritingThreshold)}" +
+            if (vm.modeIndex == 0) "（FULL 不生效）" else "（分数，非概率）")
+        Slider(policy.handwritingThreshold, { vm.changeThreshold((it * 20).roundToInt()) },
+            onValueChangeFinished = vm::finishThreshold, enabled = vm.canAdjust && vm.modeIndex != 0, steps = 19, valueRange = 0f..1f)
+        if (policy.mode == AiOutputMode.HYBRID) {
+            Text("强制擦白阈值：${String.format(Locale.ROOT, "%.2f", policy.hardEraseThreshold)}")
+            Slider(policy.hardEraseThreshold, { vm.changeHardThreshold((it * 20).roundToInt()) },
+                onValueChangeFinished = vm::finishThreshold, enabled = vm.canAdjust, steps = 19, valueRange = 0f..1f)
+        }
+    }
+    Group("02 AI 掩膜处理", if (policy.mode == AiOutputMode.FULL) "FULL 不适用" else if (policy.hasSpatialPostprocessing) "椭圆扩张 ${policy.dilationRadius}px" else "无扩张", false) {
+        val enabled = vm.canAdjust && policy.mode != AiOutputMode.FULL
+        Choice("扩张方式", policy.expansionMode, listOf(AiMaskExpansionMode.NONE to "无扩张",
+            AiMaskExpansionMode.MORPHOLOGICAL to "普通形态学扩张"), enabled, onChange = vm::changeExpansion)
+        if (policy.expansionMode == AiMaskExpansionMode.MORPHOLOGICAL) {
+            val approx = vm.radiusInputScale?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "—"
+            Text("扩张半径：${policy.dilationRadius} px（推理网格；约 ${approx} 输入 px）")
+            Slider(policy.dilationRadius.toFloat(), { vm.changeRadius(it.roundToInt()) },
+                onValueChangeFinished = vm::finishThreshold, enabled = enabled, steps = 7, valueRange = 0f..8f)
+            if (policy.mode == AiOutputMode.HYBRID && policy.dilationRadius > 0) {
+                Choice("扩张目标", policy.expansionTarget, listOf(
+                    AiMaskExpansionTarget.REPLACEMENT_ONLY to "仅 AI 修复掩膜",
+                    AiMaskExpansionTarget.HARD_ERASE_ONLY to "仅强制擦白掩膜",
+                    AiMaskExpansionTarget.BOTH to "双掩膜分别扩张"), enabled, onChange = vm::changeExpansionTarget)
+            }
+        }
+    }
+    vm.qualityStatistics?.let {
+        Text("实际擦除 ${it.actualErasedBlackPixels} / 原始黑像素 ${it.originalBlackPixels}；新增墨迹 ${it.addedInkPixels}", style = MaterialTheme.typography.bodySmall)
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(enabled = vm.canClear, onClick = vm::clearResult, modifier = Modifier.weight(1f)) { Text("清理") }
         OutlinedButton(enabled = vm.canExport, onClick = export, modifier = Modifier.weight(1f)) { Text("实验 ZIP") }

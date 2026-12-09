@@ -43,6 +43,13 @@ data class QualityComposition(
         require(dilationRadius in 0..8)
     }
     internal fun requiresArtifacts(): Boolean = mode != AiOutputMode.FULL
+    fun applicableMasks(): List<QualityImage> = buildList {
+        if (mode == AiOutputMode.MASKED || mode == AiOutputMode.HYBRID) add(QualityImage.REPLACEMENT_MASK)
+        if (mode == AiOutputMode.HARD_ERASE || mode == AiOutputMode.HYBRID) add(QualityImage.HARD_ERASE_MASK)
+        if (hasSpatialPostprocessing) add(QualityImage.EXPANDED_MASK)
+        add(QualityImage.ACTUAL_ERASED_MASK)
+        add(QualityImage.ADDED_INK_MASK)
+    }
     val hasSpatialPostprocessing: Boolean get() =
         mode != AiOutputMode.FULL && expansionMode == AiMaskExpansionMode.MORPHOLOGICAL && dilationRadius > 0
 }
@@ -164,6 +171,7 @@ class RecomposableRestoration internal constructor(
         kinds: List<QualityImage>,
         maxEdge: Int = 1600,
         cancelled: () -> Boolean = { false },
+        onStatistics: ((QualityStatistics) -> Unit)? = null,
         visitor: (QualityImage, Bitmap) -> Unit
     ): RecompositionOutput {
         val started = SystemClock.elapsedRealtime()
@@ -183,6 +191,7 @@ class RecomposableRestoration internal constructor(
             result = restored
             if (cancelled()) throw CancellationException("已取消")
             for (kind in kinds.distinct()) visitor(kind, evaluated.render(kind, maxEdge))
+            onStatistics?.invoke(evaluated.statistics())
             if (cancelled()) throw CancellationException("已取消")
             return RecompositionOutput(initialOutput.copy(bitmap = restored), composition, SystemClock.elapsedRealtime() - started)
         } catch (t: Throwable) {

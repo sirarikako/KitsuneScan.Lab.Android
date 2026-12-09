@@ -7,6 +7,7 @@ import com.kitsunescan.restoration.RestorationOutput
 import com.kitsunescan.restoration.RecomposableRestoration
 import com.kitsunescan.restoration.QualityComposition
 import com.kitsunescan.restoration.QualityImage
+import com.kitsunescan.restoration.QualityStatistics
 import org.json.JSONObject
 import java.io.OutputStream
 import java.util.zip.ZipEntry
@@ -78,6 +79,19 @@ class DiagnosticExport(
         put("prep_ms", exec.prepMs)
         put("output_mode", composition.mode.name)
         put("handwriting_threshold", composition.handwritingThreshold.toDouble())
+        put("hard_erase_threshold", composition.hardEraseThreshold.toDouble())
+        put("ai_mask_expansion_mode", composition.expansionMode.name)
+        put("ai_mask_dilation_radius", composition.dilationRadius)
+        put("ai_mask_dilation_grid", "inference")
+        put("ai_mask_dilation_approx_input_px", composition.dilationRadius.toDouble() * cfg.inputWidth / cfg.inferenceWidth)
+        put("ai_mask_dilation_approx_input_px_y", composition.dilationRadius.toDouble() * cfg.inputHeight / cfg.inferenceHeight)
+        put("ai_mask_expansion_target", composition.expansionTarget.name)
+        put("postprocess_algorithm_version", "p1-v1")
+        put("ink_luma_threshold", 192)
+        put("active_postprocess_stages", org.json.JSONArray(buildList {
+            add(composition.mode.name)
+            if (composition.hasSpatialPostprocessing) add("MORPHOLOGICAL")
+        }))
         put("recomposed_without_inference", recompositionMs != null)
         put("recomposition_ms", recompositionMs ?: JSONObject.NULL)
         // result.png is always exported, including one-shot restore.
@@ -107,7 +121,7 @@ class DiagnosticExport(
         put("ort_run_ms", exec.ortRunMs)
         put("peak_sampled_pss_mib", exec.peakSampledPssMiB)
         put("session_hit", exec.sessionHit)
-    }.toString(2)
+    }
 
     /** Closes the supplied output stream. */
     fun writeTo(destination: OutputStream) {
@@ -139,18 +153,44 @@ class DiagnosticExport(
                 }
             }
             retained?.let { cache ->
-                for ((name, kind) in listOf("ai_threshold_mask.png" to QualityImage.THRESHOLD_MASK, "composed_inference.png" to QualityImage.COMPOSED)) {
-                    val bitmap = cache.copyInferenceImage(kind, composition)
+                val names = linkedMapOf(
+                    QualityImage.THRESHOLD_MASK to "ai_threshold_mask.png",
+                    QualityImage.COMPOSED to "composed_inference.png",
+                    QualityImage.REPLACEMENT_MASK to "ai_replacement_mask.png",
+                    QualityImage.HARD_ERASE_MASK to "ai_hard_erase_mask.png",
+                    QualityImage.EXPANDED_MASK to "ai_expanded_mask.png",
+                    QualityImage.ACTUAL_ERASED_MASK to "actual_erased_mask.png",
+                    QualityImage.ADDED_INK_MASK to "added_ink_mask.png"
+                )
+                val kinds = listOf(QualityImage.THRESHOLD_MASK, QualityImage.COMPOSED) + composition.applicableMasks()
+                val stats = checkNotNull(cache.renderBatch(composition, kinds, includeStatistics = true) { kind, bitmap ->
                     try {
-                        entry(name) { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
+                        entry(names.getValue(kind)) { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
                     } finally { bitmap.recycle() }
-                }
+                })
+                appendStatistics(metadata, stats, original.width.toLong() * original.height)
                 entry("score_f32le.bin") { cache.writeScores(zip) }
             }
             entry("result.png") { check(output.bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
-            entry("metadata.json") { zip.write(metadata.toByteArray(Charsets.UTF_8)) }
+            entry("metadata.json") { zip.write(metadata.toString(2).toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }
         }
+    }
+
+    private fun appendStatistics(j: JSONObject, s: QualityStatistics, area: Long) {
+        j.put("original_black_pixels", s.originalBlackPixels)
+        j.put("remaining_black_pixels", s.remainingBlackPixels)
+        j.put("actual_erased_black_pixels", s.actualErasedBlackPixels)
+        j.put("added_ink_pixels", s.addedInkPixels)
+        j.put("postprocess_stage_ms", JSONObject().put("expansion", s.expansionMs).put("statistics", s.statisticsMs))
+        j.put("mask_coverage", JSONObject().apply { s.maskPixels.forEach { (kind, count) ->
+            put(kind.name, count.toDouble() / area)
+        } })
+        j.put("actual_erased_mask_semantics", "binary_black_and_composed_luma_gte_192")
+        j.put("added_ink_mask_semantics", "binary_white_and_composed_luma_lt_192")
+        if (QualityImage.REPLACEMENT_MASK in s.maskPixels) j.put("ai_replacement_mask_semantics", "effective_ai_replacement_excluding_hard_erase")
+        if (QualityImage.HARD_ERASE_MASK in s.maskPixels) j.put("ai_hard_erase_mask_semantics", "effective_force_white")
+        if (QualityImage.EXPANDED_MASK in s.maskPixels) j.put("ai_expanded_mask_semantics", "union_of_expanded_selected_target_masks_including_seeds")
     }
 
     fun dispose() {
