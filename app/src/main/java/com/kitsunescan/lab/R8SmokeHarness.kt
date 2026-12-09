@@ -32,10 +32,14 @@ object R8SmokeHarness {
             ) } finally { colorSource.recycle() }
             try {
                 engine.releaseSession()
-                val adjusted = retained.recompose(QualityComposition(AiOutputMode.MASKED, 0.5f)).output
+                val policy = QualityComposition(AiOutputMode.HYBRID, 0.5f, 0.8f,
+                    AiMaskExpansionMode.MORPHOLOGICAL, 1, AiMaskExpansionTarget.BOTH)
+                val adjusted = retained.recompose(policy).output
                 try {
                     check(adjusted.bitmap.width == source.width && adjusted.bitmap.height == source.height)
                     check(adjusted.execution.modelRunCount == 2 * adjusted.execution.tileCount)
+                    val mask = retained.copyPreviewImage(QualityImage.ACTUAL_ERASED_MASK, policy)
+                    try { check(mask.width > 0 && mask.height > 0) } finally { mask.recycle() }
                 } finally { adjusted.bitmap.recycle() }
             } finally { retained.close(); retained.initialOutput.bitmap.recycle() }
             return out.bitmap

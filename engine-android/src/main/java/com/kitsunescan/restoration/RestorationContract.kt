@@ -618,6 +618,39 @@ class AndroidRestorationEngine internal constructor(
         return RecomposableRestoration(output, experimental.quality, experimental.composition, checkNotNull(captured))
     }
 
+    /** Initial output and previews share a single evaluation of the retained grid.
+     * The preview receiver owns every delivered Bitmap, including on failure.
+     */
+    @ExperimentalRestorationApi
+    @Synchronized
+    fun restoreRecomposableWithPreviews(
+        model: ModelPackage,
+        source: Bitmap,
+        profile: ProcessingProfile,
+        runtime: RuntimeConfig,
+        experimental: ExperimentalRestorationOptions,
+        kinds: List<QualityImage>,
+        maxEdge: Int = 1600,
+        onDiagnostics: ((RestorationDiagnostics) -> Unit)? = null,
+        cancelled: () -> Boolean = { false },
+        progress: (Int, Int) -> Unit = { _, _ -> },
+        onStatistics: ((QualityStatistics) -> Unit)? = null,
+        visitor: (QualityImage, Bitmap) -> Unit
+    ): RecomposableRestoration {
+        require(maxEdge > 0)
+        var captured: QualityArtifacts? = null
+        val output = restoreInternal(
+            model, source, profile, runtime, experimental.blendMode, experimental.sampleEvery,
+            onDiagnostics, cancelled, progress, experimental.quality, experimental.composition,
+            onArtifacts = { captured = it },
+            onEvaluation = { evaluated ->
+                for (kind in kinds.distinct()) visitor(kind, evaluated.render(kind, maxEdge))
+                onStatistics?.invoke(evaluated.statistics())
+            }
+        )
+        return RecomposableRestoration(output, experimental.quality, experimental.composition, checkNotNull(captured))
+    }
+
     @OptIn(ExperimentalRestorationApi::class)
     private fun restoreInternal(
         model: ModelPackage,
@@ -631,7 +664,8 @@ class AndroidRestorationEngine internal constructor(
         progress: (Int, Int) -> Unit,
         quality: QualityInferenceOptions = QualityInferenceOptions(),
         composition: QualityComposition = QualityComposition(),
-        onArtifacts: ((QualityArtifacts) -> Unit)? = null
+        onArtifacts: ((QualityArtifacts) -> Unit)? = null,
+        onEvaluation: ((QualityEvaluation) -> Unit)? = null
     ): RestorationOutput {
         guard()
         check(!closed) { "Engine closed" }
@@ -663,7 +697,7 @@ class AndroidRestorationEngine internal constructor(
             val scaled = InferenceScaleAdapter.resize(source, plan, profile.interpolation)
             val scaleMs = SystemClock.elapsedRealtime() - scaleStart
             val captureDiagnostics = onDiagnostics != null
-            val captureArtifacts = onArtifacts != null || composition.mode == AiOutputMode.MASKED
+            val captureArtifacts = onArtifacts != null || onEvaluation != null || composition.requiresArtifacts()
             var transferredScaledToDiagnostics = false
 
             try {
@@ -744,8 +778,11 @@ class AndroidRestorationEngine internal constructor(
                 var diagRaw: Bitmap? = null
                 try {
                     if (cancelled()) throw CancellationException("已取消")
-                    composedInference = if (composition.mode == AiOutputMode.MASKED) {
-                        checkNotNull(raw.qualityArtifacts).render(QualityImage.COMPOSED, composition, cancelled)
+                    val evaluated = if (composition.requiresArtifacts() || onEvaluation != null) {
+                        checkNotNull(raw.qualityArtifacts).evaluate(composition, cancelled)
+                    } else null
+                    composedInference = if (composition.requiresArtifacts()) {
+                        checkNotNull(evaluated).render(QualityImage.COMPOSED, 0)
                     } else raw.result
                     protectedInference = ContentProtection.apply(profile.contentProtection, composedInference)
                     val restoreStart = SystemClock.elapsedRealtime()
@@ -756,16 +793,23 @@ class AndroidRestorationEngine internal constructor(
                         interpolation = profile.interpolation
                     )
                     val restoreGridMs = SystemClock.elapsedRealtime() - restoreStart
+                    // Diagnostics need raw.result and the caller owns finalOutput, but
+                    // the temporary inference-resolution composition is no longer needed.
+                    listOfNotNull(composedInference, protectedInference).distinct()
+                        .filter { it !== raw.result && it !== finalOutput }
+                        .forEach { if (!it.isRecycled) it.recycle() }
                     if (cancelled()) throw CancellationException("已取消")
 
                     val scaleReport = "输入图 ${source.width}×${source.height} → 推理 ${scaled.width}×${scaled.height} → 输出 ${finalOutput.width}×${finalOutput.height} | " +
                         "${profile.scale}× | ${if (scaled === source) "无插值" else profile.interpolation.name} | " +
                         "窗口 ${profile.window} → $effectiveWindow | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
                     val fullLog = "$scaleReport\n${raw.log}" +
-                        "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold}" +
+                        "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold} · 强制擦白阈值: ${composition.hardEraseThreshold} · AI 扩张: ${composition.expansionMode.name}/${composition.dilationRadius}px (推理网格)/${composition.expansionTarget.name}" +
                         "\n彩笔预擦除: ${quality.color.enabled} · 颜色: ${quality.color.colors.name} · 方法: ${quality.color.method.name} · 强度: ${quality.color.strength} · 扩张: ${quality.color.dilation}px (推理网格)" +
                         (fallback?.let { "\n自动回退原因: $it" } ?: "")
 
+                    onEvaluation?.invoke(checkNotNull(evaluated))
+                    if (cancelled()) throw CancellationException("已取消")
                     if (onDiagnostics != null) {
                         diagOriginal = if (scaled === source) {
                             checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false))
@@ -792,13 +836,7 @@ class AndroidRestorationEngine internal constructor(
                             )
                         )
                         transferredScaledToDiagnostics = scaled !== source
-                        listOfNotNull(composedInference, protectedInference).distinct()
-                            .filter { it !== raw.result && it !== finalOutput }
-                            .forEach { if (!it.isRecycled) it.recycle() }
                     } else {
-                        listOfNotNull(composedInference, protectedInference).distinct()
-                            .filter { it !== raw.result && it !== finalOutput }
-                            .forEach { if (!it.isRecycled) it.recycle() }
                         if (raw.result !== finalOutput) {
                             raw.result.recycle()
                         }

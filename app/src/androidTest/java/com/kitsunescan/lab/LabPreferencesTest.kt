@@ -4,13 +4,35 @@ package com.kitsunescan.lab
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.kitsunescan.restoration.Backend
+import com.kitsunescan.restoration.*
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LabPreferencesTest {
+    @Test
+    fun migratesLegacyAndRoundTripsAllP1Parameters() {
+        val prefs = InstrumentationRegistry.getInstrumentation().targetContext
+            .getSharedPreferences("lab-p1-prefs-test", Context.MODE_PRIVATE)
+        prefs.edit().clear().putInt("labMode", 1).putInt("labThreshold", 18).putInt("labCompare", 4).commit()
+        try {
+            val store = LabPreferences(prefs)
+            assertEquals(QualityComposition(AiOutputMode.MASKED, 0.9f), store.composition())
+            assertEquals(4, store.comparison())
+            val policy = QualityComposition(AiOutputMode.HYBRID, 0.35f, 0.85f,
+                AiMaskExpansionMode.MORPHOLOGICAL, 3, AiMaskExpansionTarget.BOTH)
+            store.saveComposition(policy)
+            store.saveComparison(LabComparison.INPUT_ERASED.ordinal)
+            val loaded = LabPreferences(prefs)
+            assertEquals(policy, loaded.composition())
+            assertEquals(LabComparison.INPUT_ERASED.ordinal, loaded.comparison())
+            assertEquals("INPUT_ERASED", prefs.getString("labCompareV2", null))
+            loaded.saveComposition(QualityComposition())
+            assertEquals(QualityComposition(), loaded.composition())
+        } finally { prefs.edit().clear().commit() }
+    }
+
     @Test
     fun optionsSurviveNewStoreAndBackendOrderChange() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

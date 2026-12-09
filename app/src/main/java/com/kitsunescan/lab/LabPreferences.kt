@@ -70,9 +70,37 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
         prefs.edit().putString("labConfigV1", j.toString()).apply()
     }
 
-    fun mode(): Int = runCatching { prefs.getInt("labMode", 0) }.getOrDefault(0).coerceIn(0, 1)
-    fun threshold(): Int = runCatching { prefs.getInt("labThreshold", 10) }.getOrDefault(10).coerceIn(0, 20)
-    fun comparison(): Int = runCatching { prefs.getInt("labCompare", 0) }.getOrDefault(0).coerceIn(0, 6)
-    fun saveComposition(mode: Int, step: Int) { prefs.edit().putInt("labMode", mode).putInt("labThreshold", step).apply() }
-    fun saveComparison(index: Int) { prefs.edit().putInt("labCompare", index).apply() }
+    fun composition(): QualityComposition {
+        val legacyMode = runCatching { prefs.getInt("labMode", 0) }.getOrDefault(0).coerceIn(0, 1)
+        val legacyStep = runCatching { prefs.getInt("labThreshold", 10) }.getOrDefault(10).coerceIn(0, 20)
+        val fallback = QualityComposition(AiOutputMode.entries[legacyMode], legacyStep / 20f)
+        val j = runCatching { JSONObject(prefs.getString("labCompositionV2", "{}") ?: "{}") }.getOrElse { JSONObject() }
+        val mode = AiOutputMode.entries.find { it.name == j.optString("mode") } ?: fallback.mode
+        fun step(name: String, default: Int) = j.optInt(name, default).coerceIn(0, 20)
+        val threshold = step("thresholdStep", legacyStep)
+        val hard = step("hardEraseStep", 16).let { if (mode == AiOutputMode.HYBRID) maxOf(it, threshold) else it }
+        return QualityComposition(mode, threshold / 20f, hard / 20f,
+            AiMaskExpansionMode.entries.find { it.name == j.optString("expansionMode") } ?: AiMaskExpansionMode.NONE,
+            j.optInt("dilationRadius", 0).coerceIn(0, 8),
+            AiMaskExpansionTarget.entries.find { it.name == j.optString("expansionTarget") } ?: AiMaskExpansionTarget.REPLACEMENT_ONLY)
+    }
+    fun mode(): Int = composition().mode.ordinal
+    fun threshold(): Int = kotlin.math.round(composition().handwritingThreshold * 20).toInt()
+    fun comparison(): Int {
+        val name = runCatching { prefs.getString("labCompareV2", null) }.getOrNull()
+        if (name != null) return LabComparison.entries.indexOfFirst { it.name == name }.coerceAtLeast(0)
+        return runCatching { prefs.getInt("labCompare", 0) }.getOrDefault(0).coerceIn(0, 6)
+    }
+    fun saveComposition(mode: Int, step: Int) = saveComposition(QualityComposition(AiOutputMode.entries[mode], step / 20f))
+    fun saveComposition(policy: QualityComposition) {
+        val j = JSONObject().put("mode", policy.mode.name)
+            .put("thresholdStep", kotlin.math.round(policy.handwritingThreshold * 20).toInt())
+            .put("hardEraseStep", kotlin.math.round(policy.hardEraseThreshold * 20).toInt())
+            .put("expansionMode", policy.expansionMode.name).put("dilationRadius", policy.dilationRadius)
+            .put("expansionTarget", policy.expansionTarget.name)
+        prefs.edit().putString("labCompositionV2", j.toString()).apply()
+    }
+    fun saveComparison(index: Int) {
+        prefs.edit().putString("labCompareV2", LabComparison.entries[index].name).apply()
+    }
 }

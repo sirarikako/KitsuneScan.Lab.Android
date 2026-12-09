@@ -55,10 +55,12 @@ class LabWorkspaceRecreationTest {
         // This is a CI fixture test, not a test that may overwrite a developer's imported model.
         assumeTrue("A clean Lab model store is required", !legacy.exists() && modelDir.listFiles().orEmpty().isEmpty() && !prefs.contains("modelHash"))
         val previousConfig = prefs.getString("labConfigV1", null)
+        val previousCompositionV2 = prefs.getString("labCompositionV2", null)
+        val previousCompareV2 = prefs.getString("labCompareV2", null)
         val previousMode = prefs.getInt("labMode", 0)
         val previousThreshold = prefs.getInt("labThreshold", 10)
         val previousComparison = prefs.getInt("labCompare", 0)
-        prefs.edit().remove("labConfigV1").remove("labMode").remove("labThreshold").remove("labCompare").commit()
+        prefs.edit().remove("labConfigV1").remove("labMode").remove("labThreshold").remove("labCompare").remove("labCompositionV2").remove("labCompareV2").commit()
         val model = File.createTempFile("workspace-fixture-", ".onnx", context.cacheDir)
         val source = File.createTempFile("workspace-fixture-", ".png", context.cacheDir)
         val png = File.createTempFile("workspace-result-", ".png", context.cacheDir)
@@ -160,10 +162,49 @@ class LabWorkspaceRecreationTest {
                     scenario.onActivity { a ->
                         assertTrue("Full result must replace the drag preview", a.lab.pair.second !== dragPreview)
                     }
+                    // Both sides of comparison 7 are transient masks. Their reference grid
+                    // must remain constant when switching from committed to drag previews.
+                    var stableGrid: Pair<Int, Int>? = null
+                    var oldMasks: Pair<Bitmap?, Bitmap?>? = null
                     scenario.onActivity { a ->
                         val vm = a.lab
+                        vm.selectComparison(LabComparison.THRESHOLD_EXPANDED.ordinal)
+                        stableGrid = checkNotNull(vm.comparisonGrid)
+                        oldMasks = vm.pair
+                        vm.changeThreshold(9)
+                    }
+                    val maskDeadline = SystemClock.elapsedRealtime() + 15_000L
+                    var masksUpdated = false
+                    do {
+                        scenario.onActivity { a ->
+                            val vm = a.lab
+                            assertEquals(stableGrid, vm.comparisonGrid)
+                            masksUpdated = vm.pair.first !== oldMasks?.first && vm.pair.second !== oldMasks?.second
+                        }
+                        if (masksUpdated) break
+                        SystemClock.sleep(50)
+                    } while (SystemClock.elapsedRealtime() < maskDeadline)
+                    assertTrue("Both visible mask previews must update", masksUpdated)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        vm.selectComparison(LabComparison.INPUT_COMPOSED.ordinal)
+                        vm.changeThreshold(8)
+                        vm.finishThreshold()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        vm.changeThreshold(7)
+                        vm.finishThreshold()
+                        vm.cancel()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        assertEquals("重新合成已取消", vm.status)
                         assertEquals(8, vm.thresholdStep)
-                        assertTrue(vm.status, vm.lastReport.contains("无模型执行"))
+                        assertTrue(vm.canSave && vm.canExport)
+                        assertTrue(vm.lastReport.contains("无模型执行"))
                         vm.savePng(Uri.fromFile(png))
                     }
                     awaitIdle(scenario)
@@ -178,7 +219,16 @@ class LabWorkspaceRecreationTest {
                     ZipFile(zip).use { archive ->
                         assertTrue(archive.getEntry("result.png") != null)
                         assertTrue(archive.getEntry("composed_inference.png") != null)
+                        assertTrue(archive.getEntry("actual_erased_mask.png") != null)
+                        assertTrue(archive.getEntry("ai_replacement_mask.png") != null)
+                        assertTrue(archive.getEntry("ai_hard_erase_mask.png") == null)
+                        assertTrue(archive.getEntry("ai_expanded_mask.png") == null)
                         assertTrue(archive.getEntry("ai_threshold_mask.png") != null)
+                        val metadata = org.json.JSONObject(archive.getInputStream(archive.getEntry("metadata.json")).bufferedReader().use { it.readText() })
+                        assertEquals(0, metadata.getInt("ai_mask_dilation_radius"))
+                        assertEquals(0.0, metadata.getDouble("ai_mask_dilation_approx_input_px"), 0.0)
+                        assertEquals(0.0, metadata.getDouble("ai_mask_dilation_approx_input_px_y"), 0.0)
+                        assertEquals(192, metadata.getInt("ink_luma_threshold"))
                     }
                     scenario.onActivity { a ->
                         a.lab.navigate(2)
@@ -207,7 +257,8 @@ class LabWorkspaceRecreationTest {
             listOf(model, source, png, zip).forEach { it.delete() }
             modelDir.listFiles().orEmpty().forEach { it.delete() }
             prefs.edit().remove("modelHash").remove("modelTile").putString("labConfigV1", previousConfig)
-                .putInt("labMode", previousMode).putInt("labThreshold", previousThreshold).putInt("labCompare", previousComparison).commit()
+                .putInt("labMode", previousMode).putInt("labThreshold", previousThreshold).putInt("labCompare", previousComparison)
+                .putString("labCompositionV2", previousCompositionV2).putString("labCompareV2", previousCompareV2).commit()
         }
     }
 

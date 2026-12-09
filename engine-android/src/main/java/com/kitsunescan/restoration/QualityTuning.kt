@@ -8,7 +8,13 @@ import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 
 @ExperimentalRestorationApi
-enum class AiOutputMode { FULL, MASKED }
+enum class AiOutputMode { FULL, MASKED, HARD_ERASE, HYBRID }
+
+@ExperimentalRestorationApi
+enum class AiMaskExpansionMode { NONE, MORPHOLOGICAL }
+
+@ExperimentalRestorationApi
+enum class AiMaskExpansionTarget { REPLACEMENT_ONLY, HARD_ERASE_ONLY, BOTH }
 
 @ExperimentalRestorationApi
 enum class MirrorEnhancement { NONE, HORIZONTAL_FLIP }
@@ -24,13 +30,54 @@ data class QualityInferenceOptions(
 @ExperimentalRestorationApi
 data class QualityComposition(
     val mode: AiOutputMode = AiOutputMode.FULL,
-    val handwritingThreshold: Float = 0.5f
+    val handwritingThreshold: Float = 0.5f,
+    val hardEraseThreshold: Float = 0.8f,
+    val expansionMode: AiMaskExpansionMode = AiMaskExpansionMode.NONE,
+    val dilationRadius: Int = 0,
+    val expansionTarget: AiMaskExpansionTarget = AiMaskExpansionTarget.REPLACEMENT_ONLY
 ) {
-    init { require(handwritingThreshold.isFinite() && handwritingThreshold in 0f..1f) }
+    init {
+        require(handwritingThreshold.isFinite() && handwritingThreshold in 0f..1f)
+        require(hardEraseThreshold.isFinite() && hardEraseThreshold in 0f..1f)
+        require(mode != AiOutputMode.HYBRID || handwritingThreshold <= hardEraseThreshold)
+        require(dilationRadius in 0..8)
+    }
+    internal fun requiresArtifacts(): Boolean = mode != AiOutputMode.FULL
+    fun applicableMasks(): List<QualityImage> = buildList {
+        if (mode == AiOutputMode.MASKED || mode == AiOutputMode.HYBRID) add(QualityImage.REPLACEMENT_MASK)
+        if (mode == AiOutputMode.HARD_ERASE || mode == AiOutputMode.HYBRID) add(QualityImage.HARD_ERASE_MASK)
+        if (hasSpatialPostprocessing) add(QualityImage.EXPANDED_MASK)
+        add(QualityImage.ACTUAL_ERASED_MASK)
+        add(QualityImage.ADDED_INK_MASK)
+    }
+    val hasSpatialPostprocessing: Boolean get() =
+        mode != AiOutputMode.FULL && expansionMode == AiMaskExpansionMode.MORPHOLOGICAL && dilationRadius > 0
+
+    val effectiveDilationRadius: Int get() = if (hasSpatialPostprocessing) dilationRadius else 0
 }
 
 @ExperimentalRestorationApi
-enum class QualityImage { MODEL_INPUT, AI_RAW, SCORE, THRESHOLD_MASK, COMPOSED }
+object QualityDiagnosticsContract {
+    const val INK_LUMA_THRESHOLD = 192
+}
+
+@ExperimentalRestorationApi
+enum class QualityImage {
+    MODEL_INPUT, AI_RAW, SCORE, THRESHOLD_MASK, COMPOSED,
+    REPLACEMENT_MASK, HARD_ERASE_MASK, EXPANDED_MASK, ACTUAL_ERASED_MASK, ADDED_INK_MASK, EFFECTIVE_MASK
+}
+
+@ExperimentalRestorationApi
+data class QualityStatistics(
+    val originalBlackPixels: Long,
+    val remainingBlackPixels: Long,
+    val actualErasedBlackPixels: Long,
+    val addedInkPixels: Long,
+    val maskPixels: Map<QualityImage, Long>,
+    val expansionMs: Long,
+    val statisticsMs: Long,
+    val compositionMs: Long
+)
 
 @ExperimentalRestorationApi
 data class RecompositionOutput(
@@ -53,40 +100,12 @@ internal class QualityArtifacts(
         require(binary.size == restored.size && binary.size == score.size)
     }
 
-    fun render(kind: QualityImage, policy: QualityComposition, cancelled: () -> Boolean, maxEdge: Int = 0): Bitmap {
-        require(maxEdge >= 0)
-        val ratio = if (maxEdge == 0) 1.0 else minOf(1.0, maxEdge.toDouble() / maxOf(width, height))
-        val targetW = maxOf(1, kotlin.math.round(width * ratio).toInt())
-        val targetH = maxOf(1, kotlin.math.round(height * ratio).toInt())
-        val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-        try {
-            val row = IntArray(targetW)
-            for (y in 0 until targetH) {
-                if (cancelled()) throw CancellationException("已取消")
-                val start = minOf(height - 1, ((y + 0.5) * height / targetH).toInt()) * width
-                for (x in row.indices) {
-                    val i = start + minOf(width - 1, ((x + 0.5) * width / targetW).toInt())
-                    val base = QualityAlgorithms.gray(binary[i].toInt() and 255)
-                    row[x] = when (kind) {
-                        QualityImage.MODEL_INPUT -> base
-                        QualityImage.AI_RAW -> restored[i]
-                        QualityImage.SCORE -> QualityAlgorithms.gray(Tiles.pixel(score[i]))
-                        QualityImage.THRESHOLD_MASK -> QualityAlgorithms.gray(
-                            if (score[i] >= policy.handwritingThreshold) 255 else 0
-                        )
-                        QualityImage.COMPOSED -> QualityAlgorithms.composePixel(base, restored[i], score[i], policy)
-                    }
-                }
-                bitmap.setPixels(row, 0, targetW, 0, y, targetW, 1)
-            }
-            if (cancelled()) throw CancellationException("已取消")
-            return bitmap
-        } catch (t: Throwable) {
-            bitmap.recycle()
-            throw t
-        }
-    }
+    fun evaluate(policy: QualityComposition, cancelled: () -> Boolean): QualityEvaluation =
+        QualityEvaluation(binary, restored, score, width, height, policy, cancelled)
 
+    fun render(kind: QualityImage, policy: QualityComposition, cancelled: () -> Boolean, maxEdge: Int = 0): Bitmap =
+        evaluate(policy, cancelled).render(kind, maxEdge)
+    
     /** Row-major Float32, little-endian, on the inference grid. Does not close the stream. */
     fun writeScores(destination: OutputStream, cancelled: () -> Boolean) {
         val row = ByteBuffer.allocate(width * 4).order(ByteOrder.LITTLE_ENDIAN)
@@ -130,13 +149,44 @@ class RecomposableRestoration internal constructor(
         return requireArtifacts().render(kind, composition, cancelled, maxEdge)
     }
 
+    /** One spatial evaluation, with caller-owned images delivered one at a time.
+     * If the visitor throws, it must release any images already delivered.
+     */
+    @Synchronized
+    fun renderBatch(
+        composition: QualityComposition,
+        kinds: List<QualityImage>,
+        maxEdge: Int = 0,
+        includeStatistics: Boolean = false,
+        cancelled: () -> Boolean = { false },
+        visitor: (QualityImage, Bitmap) -> Unit
+    ): QualityStatistics? {
+        require(maxEdge >= 0)
+        val evaluated = requireArtifacts().evaluate(composition, cancelled)
+        for (kind in kinds.distinct()) visitor(kind, evaluated.render(kind, maxEdge))
+        return if (includeStatistics) evaluated.statistics() else null
+    }
+
     @Synchronized
     fun recompose(
         composition: QualityComposition,
         cancelled: () -> Boolean = { false }
+    ): RecompositionOutput = recomposeWithPreviews(composition, emptyList(), cancelled = cancelled) { _, bitmap -> bitmap.recycle() }
+
+    /** Reuses the same full-grid evaluation for output and requested previews. */
+    @Synchronized
+    fun recomposeWithPreviews(
+        composition: QualityComposition,
+        kinds: List<QualityImage>,
+        maxEdge: Int = 1600,
+        cancelled: () -> Boolean = { false },
+        onStatistics: ((QualityStatistics) -> Unit)? = null,
+        visitor: (QualityImage, Bitmap) -> Unit
     ): RecompositionOutput {
+        require(maxEdge > 0)
         val started = SystemClock.elapsedRealtime()
-        val inference = requireArtifacts().render(QualityImage.COMPOSED, composition, cancelled)
+        val evaluated = requireArtifacts().evaluate(composition, cancelled)
+        val inference = evaluated.render(QualityImage.COMPOSED, 0)
         var result: Bitmap? = null
         try {
             val config = initialOutput.effectiveConfig
@@ -149,11 +199,15 @@ class RecomposableRestoration internal constructor(
             }
             if (protected !== inference && protected !== restored) protected.recycle()
             result = restored
+            if (restored !== inference && !inference.isRecycled) inference.recycle()
+            if (cancelled()) throw CancellationException("已取消")
+            for (kind in kinds.distinct()) visitor(kind, evaluated.render(kind, maxEdge))
+            onStatistics?.invoke(evaluated.statistics())
             if (cancelled()) throw CancellationException("已取消")
             return RecompositionOutput(initialOutput.copy(bitmap = restored), composition, SystemClock.elapsedRealtime() - started)
         } catch (t: Throwable) {
             if (result !== inference) result?.recycle()
-            inference.recycle()
+            if (!inference.isRecycled) inference.recycle()
             throw t
         } finally {
             if (result !== inference && !inference.isRecycled) inference.recycle()
@@ -173,7 +227,20 @@ internal object QualityAlgorithms {
     fun gray(value: Int): Int = (0xff shl 24) or (value shl 16) or (value shl 8) or value
 
     fun composePixel(base: Int, restored: Int, score: Float, policy: QualityComposition): Int =
-        if (policy.mode == AiOutputMode.FULL || score >= policy.handwritingThreshold) restored else base
+        when (policy.mode) {
+            AiOutputMode.FULL -> restored
+            AiOutputMode.MASKED -> if (score >= policy.handwritingThreshold) restored else base
+            AiOutputMode.HARD_ERASE -> if (score >= policy.handwritingThreshold) gray(255) else base
+            AiOutputMode.HYBRID -> when {
+                score >= policy.hardEraseThreshold -> gray(255)
+                score >= policy.handwritingThreshold -> restored
+                else -> base
+            }
+        }
+
+    const val INK_LUMA_THRESHOLD = QualityDiagnosticsContract.INK_LUMA_THRESHOLD
+    fun luma(argb: Int): Int =
+        (77 * ((argb ushr 16) and 255) + 150 * ((argb ushr 8) and 255) + 29 * (argb and 255) + 128) ushr 8
 
     fun captureBandScores(band: FloatArray, destination: FloatArray, width: Int, y: Int, first: Int, end: Int) {
         for (gy in first until end) for (gx in 0 until width) {
