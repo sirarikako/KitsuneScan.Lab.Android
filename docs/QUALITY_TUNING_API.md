@@ -1,6 +1,6 @@
-# 画质调节候选 API（未冻结）
+# 画质调节公开 API（已正式化，待联合验收冻结）
 
-本次属于算法实验型 PR。STRnet2、ONNX 输入输出契约、Tile/Halo/Margin/edge 填充、分块融合及默认 FULL 管线不变；当前正式主 App 不应启用 `@ExperimentalRestorationApi`。冻结须经过真机画质、兼容性和内存验收，按 [ENGINE_DELIVERY.md](ENGINE_DELIVERY.md) 执行。没有更换模型或引入新的权重。
+本次为功能协作型接口正式化；P1/P2 算法不变。STRnet2、ONNX 输入输出契约、Tile/Halo/Margin/edge 填充、分块融合及默认 FULL 管线不变；当前正式主 App 不应启用 `@ExperimentalRestorationApi`。冻结须经过真机画质、兼容性和内存验收，按 [ENGINE_DELIVERY.md](ENGINE_DELIVERY.md) 执行。没有更换模型或引入新的权重。
 
 ## 参数
 
@@ -9,13 +9,13 @@
 | 预处理 | ProcessingProfile.window | 奇数 11–151 / 101 | 重新推理 |
 | 预处理 | ProcessingProfile.offset | 0–30 / 10 | 重新推理 |
 | 预处理 | scale / interpolation / scaleWindow | 1/1.5/2/2.5×，BICUBIC/LANCZOS4，是否随倍率调整窗口 / 1×、BICUBIC、false | 重新推理 |
-| 推理 | QualityInferenceOptions.mirror | NONE / HORIZONTAL_FLIP；默认 NONE | 重新推理 |
+| 推理 | RestorationOptions.mirror（正式） | NONE / HORIZONTAL_FLIP；默认 NONE | 重新推理 |
 | 预处理 | color.enabled | false / true；默认 false | 重新推理 |
 | 预处理 | color.colors | RED / BLUE / RED_BLUE；默认 RED_BLUE | 重新推理 |
 | 预处理 | color.method | HSV / RGB / LAB / LOCAL / COMBINED；默认 COMBINED | 重新推理 |
 | 预处理 | color.strength | 0–100 / 50 | 重新推理 |
 | 预处理 | color.dilation | 0–3 / 0，推理网格像素 | 重新推理 |
-| 合成 | QualityComposition.mode | FULL / MASKED；默认 FULL | 仅重新合成 |
+| 合成 | QualityComposition.mode | FULL / MASKED / HARD_ERASE / HYBRID；默认 FULL | 仅重新合成 |
 | 合成 | handwritingThreshold | 有限 Float32 0–1 / 0.5；Lab 步长 0.05 | 仅重新合成 |
 | 运行时 | RuntimeConfig | 原有 Backend/threads/session/strict 等 | 新推理 |
 | 实验 | blendMode / sampleEvery | 原有默认 NATIVE / 8 | 新推理 |
@@ -30,6 +30,30 @@
 - FULL：原有融合修复图；MASKED：以本次实际送入模型的二值图为基础，只替换达到阈值的像素；Windows 的彩色（或预擦除彩色）底图不是 Android 合成基础。独立彩笔掩膜不与 AI 阈值掩膜混用。
 - 彩笔：移植 Windows hue/saturation/value、signed RGB difference、Lab axis 和 512 最长边局部色差背景（11×11 median），组合条件沿用 Windows；椭圆核扩张、Telea 3px inpaint，掩膜外像素保留。Android 对全部方法都拒绝覆盖大于 40% 的掩膜（Windows HSV 仅禁止全覆盖），为主动的保守安全差异。不是可靠的手写/彩色印刷分类器。默认关闭。
 - 不修改调用方原图。BinaryReference 继续从同一次二值化生成，使用现有 KBR1 和 pixel-center-any-ink 映射；正式输出强制输入宽高。
+
+## 正式主 App 接口（不需要 opt-in）
+
+ProcessingProfile 主构造器正式支持 scale、interpolation、scaleWindow 与 SUPPORTED_SCALES；原六参数位置调用和默认 101/10、1×、BICUBIC、false、NONE 保持。RestorationOptions(mirror, composition) 正式承载镜像及 P1/P2 合成配置，彩笔默认关闭。QualityComposition、其枚举及 ResidualCleanupOptions、NoiseCleanupOptions 和有效参数属性均正式化。
+
+```kotlin
+val profile = ProcessingProfile(scale = 1.5, scaleWindow = true)
+val options = RestorationOptions(composition = QualityComposition(AiOutputMode.HYBRID))
+val snapshot = engine.restoreRecomposable(model, input, profile, runtime, options)
+try {
+    val policy = snapshot.initialComposition.copy(handwritingThreshold = 0.4f)
+    val preview = snapshot.copyComposedPreview(policy, maxEdge = 1200)
+    try { /* show preview */ } finally { preview.recycle() }
+    val committed = snapshot.recompose(policy)
+    try { /* save committed.output.bitmap */ } finally { committed.output.bitmap.recycle() }
+} finally {
+    snapshot.close()
+    snapshot.initialOutput.bitmap.recycle()
+}
+```
+
+多页等一次性处理使用 engine.restore(model, input, profile, runtime, options)，旧六参数入口不变。正式预览与实验 COMPOSED 预览共享全网格评估及最近中心采样，不能替代输入尺寸的正式结果。空间合成仍可能耗时，主 App 应在后台执行并取消过期任务；所有输出位图归调用方。快照不依赖 Session；关闭引擎后仍可使用。输入、倍率、镜像等变化须重推理。正式 RecompositionOutput 记录 composition 和 recompositionMs，output.execution 仍为原推理记录。
+
+仍隔离：ColorPreeraseOptions、InkColors、InkDetection、QualityInferenceOptions、ExperimentalRestorationOptions、RestorationDiagnostics、BlendMode/sampleEvery、QualityImage、QualityStatistics、QualityDiagnosticsContract、applicableMasks() 和快照的 inferenceOptions、copyInferenceImage、copyPreviewImage、renderBatch、recomposeWithPreviews、writeScores，以及带 experimental/诊断的推理入口。实验 restoreRecomposable 必须显式传 experimental。
 
 ## API 示例（仅 Lab / 合法候选测试）
 
@@ -101,7 +125,7 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 | G | 同快照连续调整、Session 释放后调整、重合成耗时与连续 PSS |
 | H | 低分辨率与 1200 万上限附近，比较 Float32 内存；离线用 8-bit 重建分数与 Float32 阈值掩膜差异 |
 
-固定相同输入、模型 SHA、后端及倍率，观察黑笔/铅笔/彩笔残留、印刷文字/数学符号/几何线条/表格/彩印误擦、淡笔及偏色纸、重叠区域、连续处理稳定性。先 CPU/合成回归，再 S25 HTP 私有候选 APK 真机；GPU/NPU、真实模型质量、12MP 内存压力与连续实测未执行，不标记为通过。保存真实验收证据后按规范冻结。主 App 后续仅在正式化后接入新的画质配置与快照所有权、页面状态失效、后台重合成和对比 UI；不重复维护算法。
+固定相同输入、模型 SHA、后端及倍率，观察黑笔/铅笔/彩笔残留、印刷文字/数学符号/几何线条/表格/彩印误擦、淡笔及偏色纸、重叠区域、连续处理稳定性。先 CPU/合成回归，再 S25 HTP 私有候选 APK 真机；GPU/NPU、真实模型质量、12MP 内存压力与连续实测未执行，不标记为通过。保存真实验收证据后按规范冻结。主 App 在候选 SHA 完成 Lab CI 后接入新的画质配置与快照所有权、页面状态失效、后台重合成和对比 UI；不重复维护算法。
 
 ### Review 补强
 
@@ -112,7 +136,7 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 
 ## P1：统一合成、混合擦除与 AI 掩膜扩张（未冻结）
 
-默认正式 FULL、原 MASKED 与原始 Float32 阈值语义不变；全部新增 API 为实验 API。P1 不包含连通扩张、残留笔画或孤立噪点清理，不修改彩笔算法。
+默认正式 FULL、原 MASKED 与原始 Float32 阈值语义不变；P1 合成参数已正式化，诊断 API 仍为实验 API。P1 不包含连通扩张、残留笔画或孤立噪点清理，不修改彩笔算法。
 
 | 参数 | 默认 / 范围 | 行为 |
 |---|---|---|
@@ -145,7 +169,7 @@ HYBRID 无扩张时，基础修复掩膜为低阈值至高阈值（不含高阈�
 
 ## P2：连通扩张、残留笔画与小噪点清理（未冻结）
 
-新增实验合成参数均只重新合成；不调用 ORT、不新建 Session、不再次彩笔预处理。P2 默认关闭；FULL 忽略扩张，但显式启用任一清理时捕获 artifacts，允许在原 AI 图上执行该阶段。所有默认关闭时保持 P1 像素结果与无空间处理的快路径。
+P2 合成参数已正式化，均只重新合成；不调用 ORT、不新建 Session、不再次彩笔预处理。P2 默认关闭；FULL 忽略扩张，但显式启用任一清理时捕获 artifacts，允许在原 AI 图上执行该阶段。所有默认关闭时保持 P1 像素结果与无空间处理的快路径。
 
 | 参数 | 默认 / 合法范围 |
 |---|---|
@@ -156,7 +180,7 @@ HYBRID 无扩张时，基础修复掩膜为低阈值至高阈值（不含高阈�
 | connectedRestrictNearOriginalInk | true；候选自身或 8 邻域含原始黑像素 |
 | residualCleanup.enabled | false |
 | residualCleanup.minCandidateScore | 0.15 / 有限 0..1 |
-| residualCleanup.maxNeighborDistance | 2 / 1..8 推理像素 |
+| residualCleanup.maxNeighborDistance | 2 / 1..12 推理像素 |
 | residualCleanup.maxComponentArea | 400 / 1..5000 推理像素² |
 | residualCleanup.minScorePixelRatio | 0.35 / 有限 0..1 |
 | noiseCleanup.enabled | false |
