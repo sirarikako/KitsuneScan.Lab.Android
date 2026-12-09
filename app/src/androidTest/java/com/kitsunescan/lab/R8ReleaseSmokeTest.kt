@@ -1,6 +1,7 @@
 package com.kitsunescan.lab
 
 import android.graphics.BitmapFactory
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -11,6 +12,13 @@ import java.security.MessageDigest
 
 @RunWith(AndroidJUnit4::class)
 class R8ReleaseSmokeTest {
+    @Test
+    fun minifiedReleaseStartsAndRecreatesComposeWorkspace() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.recreate()
+        }
+    }
+
     @Test
     fun minifiedReleaseRestoresInputGridAcrossAllScales() {
         val inst = InstrumentationRegistry.getInstrumentation()
