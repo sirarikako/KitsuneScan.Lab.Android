@@ -71,6 +71,26 @@ class P2SpatialTest {
         assertTrue(p.copy(residualCleanup=ResidualCleanupOptions(enabled=true)).requiresArtifacts())
     }
 
+    @Test fun residualNeighborDistanceTwelveIncludesBoundaryNotThirteen() {
+        assertEquals(12, ResidualCleanupOptions(maxNeighborDistance = 12).maxNeighborDistance)
+        assertThrows(IllegalArgumentException::class.java) { ResidualCleanupOptions(maxNeighborDistance = 13) }
+        val w = 15
+        val n = w * 3
+        val binary = ByteArray(n) { -1 }
+        val raw = IntArray(n) { white }
+        val scores = FloatArray(n) { 0.9f }
+        for (i in listOf(0, 12, 2*w+13)) binary[i] = 0
+        raw[12] = black
+        raw[2*w+13] = black
+        val policy = QualityComposition(residualCleanup = ResidualCleanupOptions(enabled = true, maxNeighborDistance = 12))
+        val result = eval(binary, raw, scores, w, policy)
+        assertEquals(white, result.composed(12))
+        assertEquals(black, result.composed(2*w+13))
+        assertEquals(black, eval(binary, raw, scores, w, policy.copy(
+            residualCleanup = policy.residualCleanup.copy(maxNeighborDistance = 11)
+        )).composed(12))
+    }
+
     @Test fun cleanupEvidenceAreaDistanceAndOrder() {
         // seed=0, residual=2, no score=4, large component=6..9, far=12.
         val w=15
