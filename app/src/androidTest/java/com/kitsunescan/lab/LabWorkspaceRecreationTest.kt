@@ -55,10 +55,12 @@ class LabWorkspaceRecreationTest {
         // This is a CI fixture test, not a test that may overwrite a developer's imported model.
         assumeTrue("A clean Lab model store is required", !legacy.exists() && modelDir.listFiles().orEmpty().isEmpty() && !prefs.contains("modelHash"))
         val previousConfig = prefs.getString("labConfigV1", null)
+        val previousCompositionV2 = prefs.getString("labCompositionV2", null)
+        val previousCompareV2 = prefs.getString("labCompareV2", null)
         val previousMode = prefs.getInt("labMode", 0)
         val previousThreshold = prefs.getInt("labThreshold", 10)
         val previousComparison = prefs.getInt("labCompare", 0)
-        prefs.edit().remove("labConfigV1").remove("labMode").remove("labThreshold").remove("labCompare").commit()
+        prefs.edit().remove("labConfigV1").remove("labMode").remove("labThreshold").remove("labCompare").remove("labCompositionV2").remove("labCompareV2").commit()
         val model = File.createTempFile("workspace-fixture-", ".onnx", context.cacheDir)
         val source = File.createTempFile("workspace-fixture-", ".png", context.cacheDir)
         val png = File.createTempFile("workspace-result-", ".png", context.cacheDir)
@@ -178,6 +180,10 @@ class LabWorkspaceRecreationTest {
                     ZipFile(zip).use { archive ->
                         assertTrue(archive.getEntry("result.png") != null)
                         assertTrue(archive.getEntry("composed_inference.png") != null)
+                        assertTrue(archive.getEntry("actual_erased_mask.png") != null)
+                        assertTrue(archive.getEntry("ai_replacement_mask.png") != null)
+                        assertTrue(archive.getEntry("ai_hard_erase_mask.png") == null)
+                        assertTrue(archive.getEntry("ai_expanded_mask.png") == null)
                         assertTrue(archive.getEntry("ai_threshold_mask.png") != null)
                     }
                     scenario.onActivity { a ->
@@ -207,7 +213,8 @@ class LabWorkspaceRecreationTest {
             listOf(model, source, png, zip).forEach { it.delete() }
             modelDir.listFiles().orEmpty().forEach { it.delete() }
             prefs.edit().remove("modelHash").remove("modelTile").putString("labConfigV1", previousConfig)
-                .putInt("labMode", previousMode).putInt("labThreshold", previousThreshold).putInt("labCompare", previousComparison).commit()
+                .putInt("labMode", previousMode).putInt("labThreshold", previousThreshold).putInt("labCompare", previousComparison)
+                .putString("labCompositionV2", previousCompositionV2).putString("labCompareV2", previousCompareV2).commit()
         }
     }
 

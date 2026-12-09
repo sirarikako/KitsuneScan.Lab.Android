@@ -125,6 +125,7 @@ class DiagnosticExport(
 
     /** Closes the supplied output stream. */
     fun writeTo(destination: OutputStream) {
+        val exportMetadata = JSONObject(metadata.toString())
         val original = diagnostics.inferenceOriginal
         val images = buildList {
             add("original.png" to original)
@@ -168,11 +169,11 @@ class DiagnosticExport(
                         entry(names.getValue(kind)) { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
                     } finally { bitmap.recycle() }
                 })
-                appendStatistics(metadata, stats, original.width.toLong() * original.height)
+                appendStatistics(exportMetadata, stats, original.width.toLong() * original.height)
                 entry("score_f32le.bin") { cache.writeScores(zip) }
             }
             entry("result.png") { check(output.bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
-            entry("metadata.json") { zip.write(metadata.toString(2).toByteArray(Charsets.UTF_8)) }
+            entry("metadata.json") { zip.write(exportMetadata.toString(2).toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }
         }
     }
@@ -182,7 +183,7 @@ class DiagnosticExport(
         j.put("remaining_black_pixels", s.remainingBlackPixels)
         j.put("actual_erased_black_pixels", s.actualErasedBlackPixels)
         j.put("added_ink_pixels", s.addedInkPixels)
-        j.put("postprocess_stage_ms", JSONObject().put("expansion", s.expansionMs).put("statistics", s.statisticsMs))
+        j.put("postprocess_stage_ms", JSONObject().put("threshold_and_expansion", s.expansionMs).put("composition", s.compositionMs).put("statistics", s.statisticsMs))
         j.put("mask_coverage", JSONObject().apply { s.maskPixels.forEach { (kind, count) ->
             put(kind.name, count.toDouble() / area)
         } })

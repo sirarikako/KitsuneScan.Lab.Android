@@ -85,7 +85,7 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
             AiMaskExpansionTarget.entries.find { it.name == j.optString("expansionTarget") } ?: AiMaskExpansionTarget.REPLACEMENT_ONLY)
     }
     fun mode(): Int = composition().mode.ordinal
-    fun threshold(): Int = (composition().handwritingThreshold * 20).toInt()
+    fun threshold(): Int = kotlin.math.round(composition().handwritingThreshold * 20).toInt()
     fun comparison(): Int {
         val name = runCatching { prefs.getString("labCompareV2", null) }.getOrNull()
         if (name != null) return LabComparison.entries.indexOfFirst { it.name == name }.coerceAtLeast(0)

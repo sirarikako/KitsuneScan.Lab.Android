@@ -108,3 +108,36 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 初始输出位图在 Lab 快照关闭前保留；当前结果与初始位图按身份判重释放。诊断对象始终携带实际推理参数及初始合成策略，一次性 restore 的 ZIP 同样写入真实参数和 result.png，但不虚构 Float32 文件。日志区分初始与后续合成；首个正向模型执行后验证 provider（镜像额外执行不计入首次 profiling）。两种合成模式及缓存合成都经过 ContentProtection 边界（当前仅 NONE）。新增 Windows 检测规则的完整掩膜哈希对照、取消和源图不变性、一次性 MASKED、CLASSIC 镜像与 R8 彩笔路径测试；黄金哈希由 Python OpenCV 4.13 按 Windows 检测规则计算，Android 4.12 实际一致性由 CI 检查。真实图像峰值 PSS、prepMs、颜色误擦及交互仍需真机验收。
 
 补充：ZIP 的阈值掩膜、推理网格合成及 Float32 存储语义仅在快照导出时存在；`result.png` 始终导出，因此保留 final_result_semantics。对比平移中心限制为实际可视范围，清理时复位倍率和中心。Lab 对参数拒绝与用户取消不再额外释放 Session；引擎内部执行失败（含在 Session block 内取消）仍按原有规则清理缓存，预处理拒绝/取消可保留已验证 Session，空闲及显式释放规则不变。
+
+
+## P1：统一合成、混合擦除与 AI 掩膜扩张（未冻结）
+
+默认正式 FULL、原 MASKED 与原始 Float32 阈值语义不变；全部新增 API 为实验 API。P1 不包含连通扩张、残留笔画或孤立噪点清理，不修改彩笔算法。
+
+| 参数 | 默认 / 范围 | 行为 |
+|---|---|---|
+| mode | FULL / FULL、MASKED、HARD_ERASE、HYBRID | FULL 原 AI；MASKED 达阈值替换；HARD_ERASE 达阈值纯白；HYBRID 低阈值修复、高阈值擦白优先 |
+| handwritingThreshold | 0.50 / 有限 0..1 | 低阈值；FULL 不生效 |
+| hardEraseThreshold | 0.80 / 有限 0..1 | 仅 HYBRID；不得低于低阈值 |
+| expansionMode | NONE / NONE、MORPHOLOGICAL | 完整推理网格 OpenCV 椭圆核 |
+| dilationRadius | 0 / 0..8 | 推理网格像素，0 不扩张；约输入 px = radius / 实际倍率 |
+| expansionTarget | REPLACEMENT_ONLY / HARD_ERASE_ONLY、BOTH | HYBRID 分别扩张修复区/擦白区；MASKED/HARD_ERASE 只作用于本模式的有效掩膜；FULL 忽略 |
+
+HYBRID 基础修复掩膜为低阈值至高阈值（不含高阈值），擦白掩膜为高阈值及以上；扩张独立执行，擦白优先。所有参数仅重新合成，不重新推理或执行彩笔预处理。没有空间处理时按像素直接合成；扩张仅为选中目标临时分配单通道全图数组和 Mat，不在快照常驻。预览/输出/ZIP 共用单次空间评估；批量渲染逐张交付并由调用者释放，避免同时保留全尺寸诊断 Bitmap。拖动无空间参数保留 70ms/1200px 预览；启用空间处理时松手后全网格精确计算，再生成 1600px 预览。过时任务不得覆盖最新参数。
+
+灰度判定：整数 BT.601 luma=(77R+150G+29B+128) ushr 8，INK_LUMA_THRESHOLD=192；二值模型输入的黑像素为 0。实际擦除 = 原黑且结果 luma>=192；新增墨迹 = 原非黑且结果 luma<192；remaining_black_pixels 是结果全部墨迹，满足 original-erased+added=remaining。这不是识别准确率或印刷体保护率。
+
+快照 ZIP 继续输出原 ai_threshold_mask.png（score>=handwritingThreshold），增加 ai_replacement_mask.png（有效修复且不被擦白覆盖）、ai_hard_erase_mask.png（有效强制擦白）、ai_expanded_mask.png（所选扩张目标的扩张后并集，含种子）、actual_erased_mask.png、added_ink_mask.png。掩膜白色=命中；前 3 项仅适用模式/启用扩张时输出。metadata 记录 hard_erase_threshold、ai_mask_expansion_mode、ai_mask_dilation_radius、ai_mask_dilation_grid、ai_mask_dilation_approx_input_px（X）、ai_mask_dilation_approx_input_px_y、ai_mask_expansion_target、postprocess_algorithm_version、ink_luma_threshold、active_postprocess_stages、postprocess_stage_ms、mask_coverage、original_black_pixels、remaining_black_pixels、actual_erased_black_pixels、added_ink_pixels 及掩膜语义。统计均在推理网格、OutputGrid 前；不重新推理。旧版持久化整数读入后以稳定名称保存；默认仍 FULL/0.50/无扩张。
+
+### P1 真机实验计划（另立编号，原 A–H 计划仍保留）
+
+| 组 | 固定同一模型、输入、后端、倍率的对照 |
+|---|---|
+| P1-A | 原 FULL |
+| P1-B | 原 MASKED，阈值扫点 |
+| P1-C | HARD_ERASE，不扩张 |
+| P1-D | HARD_ERASE，普通椭圆扩张，0–8px 扫点 |
+| P1-E | HYBRID，不扩张，独立扫双阈值 |
+| P1-F | HYBRID，普通椭圆扩张，分别比较三种目标 |
+
+记录原图、二值输入、分数、实际擦除掩膜、结果、重合成耗时及 PSS；重点观察印刷内容误擦、交叠处与数学符号。S25 实机、真实画质、12MP 连续内存峰值均待实际验证。不得据此声称改善或冻结引擎。

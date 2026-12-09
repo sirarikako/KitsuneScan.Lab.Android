@@ -26,6 +26,7 @@ internal class QualityEvaluation(
     private val replacementExpanded: ByteArray?
     private val hardExpanded: ByteArray?
     private val expansionMs: Long
+    private var compositionMs = 0L
     init {
         val started = System.nanoTime()
         val spatial = policy.hasSpatialPostprocessing
@@ -85,10 +86,12 @@ internal class QualityEvaluation(
         QualityImage.EXPANDED_MASK -> maskPixel(expanded(i))
         QualityImage.ACTUAL_ERASED_MASK -> maskPixel(binary[i] == 0.toByte() && !ink(i))
         QualityImage.ADDED_INK_MASK -> maskPixel(binary[i] != 0.toByte() && ink(i))
+        QualityImage.EFFECTIVE_MASK -> maskPixel(replacement(i) || hard(i))
     }
 
     fun render(kind: QualityImage, maxEdge: Int): Bitmap {
         require(maxEdge >= 0)
+        val startTime = System.nanoTime()
         val ratio = if (maxEdge == 0) 1.0 else minOf(1.0, maxEdge.toDouble() / maxOf(width, height))
         val targetW = maxOf(1, kotlin.math.round(width * ratio).toInt())
         val targetH = maxOf(1, kotlin.math.round(height * ratio).toInt())
@@ -102,6 +105,7 @@ internal class QualityEvaluation(
                 bitmap.setPixels(row, 0, targetW, 0, y, targetW, 1)
             }
             checkCancelled()
+            if (kind == QualityImage.COMPOSED && maxEdge == 0) compositionMs = (System.nanoTime() - startTime) / 1_000_000
             return bitmap
         } catch (t: Throwable) { bitmap.recycle(); throw t }
     }
@@ -132,7 +136,7 @@ internal class QualityEvaluation(
             if (policy.hasSpatialPostprocessing) put(QualityImage.EXPANDED_MASK, expandedCount)
             put(QualityImage.ACTUAL_ERASED_MASK, erased)
             put(QualityImage.ADDED_INK_MASK, added)
-        }, expansionMs, (System.nanoTime() - start) / 1_000_000)
+        }, expansionMs, (System.nanoTime() - start) / 1_000_000, compositionMs)
     }
 }
 

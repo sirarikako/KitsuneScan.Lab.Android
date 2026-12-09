@@ -57,7 +57,7 @@ data class QualityComposition(
 @ExperimentalRestorationApi
 enum class QualityImage {
     MODEL_INPUT, AI_RAW, SCORE, THRESHOLD_MASK, COMPOSED,
-    REPLACEMENT_MASK, HARD_ERASE_MASK, EXPANDED_MASK, ACTUAL_ERASED_MASK, ADDED_INK_MASK
+    REPLACEMENT_MASK, HARD_ERASE_MASK, EXPANDED_MASK, ACTUAL_ERASED_MASK, ADDED_INK_MASK, EFFECTIVE_MASK
 }
 
 @ExperimentalRestorationApi
@@ -68,7 +68,8 @@ data class QualityStatistics(
     val addedInkPixels: Long,
     val maskPixels: Map<QualityImage, Long>,
     val expansionMs: Long,
-    val statisticsMs: Long
+    val statisticsMs: Long,
+    val compositionMs: Long
 )
 
 @ExperimentalRestorationApi
@@ -189,6 +190,7 @@ class RecomposableRestoration internal constructor(
             }
             if (protected !== inference && protected !== restored) protected.recycle()
             result = restored
+            if (restored !== inference && !inference.isRecycled) inference.recycle()
             if (cancelled()) throw CancellationException("已取消")
             for (kind in kinds.distinct()) visitor(kind, evaluated.render(kind, maxEdge))
             onStatistics?.invoke(evaluated.statistics())
@@ -196,7 +198,7 @@ class RecomposableRestoration internal constructor(
             return RecompositionOutput(initialOutput.copy(bitmap = restored), composition, SystemClock.elapsedRealtime() - started)
         } catch (t: Throwable) {
             if (result !== inference) result?.recycle()
-            inference.recycle()
+            if (!inference.isRecycled) inference.recycle()
             throw t
         } finally {
             if (result !== inference && !inference.isRecycled) inference.recycle()

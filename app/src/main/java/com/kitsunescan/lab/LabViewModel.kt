@@ -119,6 +119,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     private var draggingThreshold by mutableStateOf(false)
     private val previewGeneration = java.util.concurrent.atomic.AtomicLong()
     private var previewRunning by mutableStateOf(false)
+    private var recomposing by mutableStateOf(false)
+    private var dragExactOnly = false
     private val adjustment = Runnable { applyComposition() }
     private val dragAdjustment = Runnable { requestDragPreview() }
 
@@ -237,7 +239,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         labGrid(w, h, config.maxEdge, ProcessingProfile.SUPPORTED_SCALES[config.scaleIndex])
     }
     val canRun get() = editable && unavailableSavedBackend == null && loadedModelTile != null && sourceSize != null && grid?.valid == true
-    val canAdjust get() = !busy && hasCache && !destroyed
+    val canAdjust get() = (!busy || recomposing) && hasCache && !destroyed
     val comparisonNames = LabComparison.entries.map { it.label }
     val availableComparisons get() = LabComparison.entries.filter {
         when (it) {
@@ -255,7 +257,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             4 -> images["score"] to (transientPreview?.second ?: maskPreview)
             5 -> images["colorMask"] to images["color"]
             6 -> displayBase to displayFinal
-            7 -> maskPreview to (postPreviews[QualityImage.EXPANDED_MASK] ?: postPreviews[QualityImage.REPLACEMENT_MASK] ?: postPreviews[QualityImage.HARD_ERASE_MASK])
+            7 -> (transientPreview?.second ?: maskPreview) to postPreviews[QualityImage.EFFECTIVE_MASK]
             8 -> images["score"] to postPreviews[QualityImage.HARD_ERASE_MASK]
             9 -> images["input"] to postPreviews[QualityImage.ACTUAL_ERASED_MASK]
             else -> images["input"] to (transientPreview?.first ?: composedPreview)
@@ -332,23 +334,27 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         if (canAdjust) dragPolicy(selectedPolicy.copy(dilationRadius = radius.coerceIn(0, 8)), exactOnly = true)
     }
     private fun updatePolicy(policy: QualityComposition) {
+        if (selectedPolicy == policy) return
         selectedPolicy = policy
+        previewGeneration.incrementAndGet()
         ensureComparison()
-        applyComposition()
+        if (recomposing) status = "参数已调整，准备重新合成" else applyComposition()
     }
     private fun dragPolicy(policy: QualityComposition, exactOnly: Boolean = false) {
         if (policy == selectedPolicy) return
         selectedPolicy = policy
         draggingThreshold = true
-        controls(false)
-        status = if (exactOnly || policy.hasSpatialPostprocessing) "参数已调整，松手后精确合成" else "阈值预览（松手后生成完整结果）"
+        dragExactOnly = exactOnly || policy.hasSpatialPostprocessing || composition.hasSpatialPostprocessing
+        if (!recomposing) controls(false)
+        status = if (dragExactOnly) "参数已调整，松手后精确合成" else "阈值预览（松手后生成完整结果）"
         previewGeneration.incrementAndGet()
         handler.removeCallbacks(dragAdjustment)
-        if (!exactOnly && !policy.hasSpatialPostprocessing) handler.postDelayed(dragAdjustment, 70)
+        if (!dragExactOnly) handler.postDelayed(dragAdjustment, 70)
     }
     fun finishThreshold() {
         if (!draggingThreshold) return
         draggingThreshold = false
+        dragExactOnly = false
         handler.removeCallbacks(adjustment)
         handler.removeCallbacks(dragAdjustment)
         previewGeneration.incrementAndGet()
@@ -382,6 +388,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         handler.removeCallbacks(dragAdjustment)
         previewGeneration.incrementAndGet()
         draggingThreshold = false
+        dragExactOnly = false
         resetZoom()
         fullscreen = false
         val initialBitmap = retained?.initialOutput?.bitmap
@@ -475,6 +482,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 runOnUiThread { status += "\n已保存画质实验 ZIP"; controls(false) }
             } catch (e: Exception) {
                 runOnUiThread { status += "\n导出失败（请删除不完整的目标文件）: ${e.message}"; controls(false) }
+            } catch (e: OutOfMemoryError) {
+                runOnUiThread { status += "\n导出内存不足，请降低图像尺寸；请删除不完整的目标文件"; controls(false) }
             } finally { temp?.delete() }
         }
     }
@@ -515,8 +524,13 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    private fun previewKinds(policy: QualityComposition) =
-        listOf(QualityImage.COMPOSED, QualityImage.THRESHOLD_MASK) + policy.applicableMasks().filter { it != QualityImage.ADDED_INK_MASK }
+    private fun previewKinds(policy: QualityComposition) = buildList {
+        add(QualityImage.COMPOSED)
+        add(QualityImage.THRESHOLD_MASK)
+        if (policy.mode != AiOutputMode.FULL) add(QualityImage.EFFECTIVE_MASK)
+        if (policy.mode == AiOutputMode.HARD_ERASE || policy.mode == AiOutputMode.HYBRID) add(QualityImage.HARD_ERASE_MASK)
+        add(QualityImage.ACTUAL_ERASED_MASK)
+    }
 
     private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
         maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Pair<Bitmap, Bitmap> {
@@ -529,7 +543,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
 
     private fun requestDragPreview() {
         val cache = retained ?: return
-        if (!draggingThreshold || busy || destroyed || previewRunning || selectedPolicy.hasSpatialPostprocessing) return
+        if (!draggingThreshold || busy || destroyed || previewRunning || dragExactOnly || selectedPolicy.hasSpatialPostprocessing) return
         val ticket = previewGeneration.get()
         val policy = selectedComposition()
         if (policy.hasSpatialPostprocessing) return
@@ -556,11 +570,22 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    private fun finishObsoleteComposition() {
+        recomposing = false
+        controls(false)
+        if (draggingThreshold && !dragExactOnly) {
+            handler.removeCallbacks(dragAdjustment)
+            handler.post(dragAdjustment)
+        } else if (!draggingThreshold) {
+            applyComposition()
+        }
+    }
+
     private fun applyComposition() {
         val cache = retained ?: return
         if (busy || destroyed || draggingThreshold) return
         handler.removeCallbacks(adjustment)
-        previewGeneration.incrementAndGet()
+        val ticket = previewGeneration.incrementAndGet()
         handler.removeCallbacks(dragAdjustment)
         val policy = selectedComposition()
         if (policy == composition) {
@@ -572,6 +597,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         // Keep the last published drag preview visible until the full replacement is ready.
         // The generation change prevents late drag work from overwriting the commit.
         cancelled.set(false)
+        recomposing = true
         controls(true)
         status = "重新合成（不调用模型）…"
         executor.execute {
@@ -581,13 +607,13 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             var finalPreview: Bitmap? = null
             try {
                 val recomposed = cache.recomposeWithPreviews(policy, previewKinds(policy),
-                    cancelled = { cancelled.get() }, onStatistics = { stats = it }) { kind, bitmap -> previews[kind] = bitmap }
+                    cancelled = { cancelled.get() || previewGeneration.get() != ticket }, onStatistics = { stats = it }) { kind, bitmap -> previews[kind] = bitmap }
                 val out = recomposed.output
                 result = out
                 val images = previews.getValue(QualityImage.COMPOSED) to previews.getValue(QualityImage.THRESHOLD_MASK)
                 val finalImage = displayPreview(out.bitmap)
                 finalPreview = finalImage
-                val report = out.execution.diagnosticSummary + "\n重新合成 ${policy.mode.name} / ${policy.handwritingThreshold} · ${recomposed.recompositionMs}ms · 无模型执行"
+                val report = out.execution.diagnosticSummary + "\n重新合成 ${policy.mode.name} / ${policy.handwritingThreshold} / 擦白 ${policy.hardEraseThreshold} / ${policy.expansionMode.name} ${policy.dilationRadius}px ${policy.expansionTarget.name} · ${recomposed.recompositionMs}ms · 无模型执行"
                 val export = DiagnosticExport(out, checkNotNull(diagnostics), checkNotNull(runParameters), report,
                     currentBaseBitmap?.takeIf { out.effectiveConfig.profile.scale > 1.0 }, cache, policy, recomposed.recompositionMs)
                 runOnUiThread {
@@ -595,6 +621,20 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                         out.bitmap.recycle(); previews.values.forEach { it.recycle() }; finalImage.recycle()
                         return@runOnUiThread
                     }
+                    if (previewGeneration.get() != ticket || cancelled.get()) {
+                        out.bitmap.recycle(); previews.values.forEach { it.recycle() }; finalImage.recycle()
+                        if (previewGeneration.get() != ticket) finishObsoleteComposition()
+                        else {
+                            recomposing = false
+                            selectedPolicy = composition
+                            ensureComparison()
+                            transientPreview = null
+                            status = "重新合成已取消"
+                            controls(false)
+                        }
+                        return@runOnUiThread
+                    }
+                    recomposing = false
                     val old = output
                     output = out
                     composition = policy
@@ -616,6 +656,11 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 previews.values.forEach { it.recycle() }; finalPreview?.recycle()
                 runOnUiThread {
                     if (!destroyed) {
+                        if (previewGeneration.get() != ticket) {
+                            finishObsoleteComposition()
+                            return@runOnUiThread
+                        }
+                        recomposing = false
                         transientPreview = null
                         selectedPolicy = composition
                         ensureComparison()

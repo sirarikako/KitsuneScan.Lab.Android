@@ -317,7 +317,7 @@ private fun ResultPage(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
         } else {
             Column(Modifier.fillMaxSize()) {
                 ComparisonArea(vm, Modifier.weight(1f).fillMaxWidth())
-                Column(Modifier.heightIn(max = controlsMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) { ResultControls(vm, save, export) }
+                Column(Modifier.height(controlsMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) { ResultControls(vm, save, export) }
             }
         }
     }
