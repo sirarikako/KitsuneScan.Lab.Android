@@ -294,7 +294,17 @@ jobs:
           script: |
             bash scripts/gradle-network-retry.sh :engine-android:connectedStandardDebugAndroidTest :app:connectedStandardDebugAndroidTest
             python scripts/verify_native.py app/build/outputs/apk/standard/debug/app-standard-debug.apk
-            bash scripts/gradle-network-retry.sh -Pr8Test=true -Pandroid.testInstrumentationRunnerArguments.class=com.kitsunescan.lab.R8ReleaseSmokeTest :app:connectedStandardReleaseAndroidTest
+            # Preserve emulator diagnostics even when AGP exits zero after an instrumentation crash.
+            rm -rf app/build/outputs/androidTest-results/connected/release
+            mkdir -p build/r8-smoke-diagnostics
+            adb logcat -c
+            r8_status=0
+            bash scripts/gradle-network-retry.sh -Pr8Test=true -Pandroid.testInstrumentationRunnerArguments.class=com.kitsunescan.lab.R8ReleaseSmokeTest :app:connectedStandardReleaseAndroidTest || r8_status=$?
+            adb logcat -b all -d -v threadtime > build/r8-smoke-diagnostics/logcat.txt 2>&1 || true
+            adb shell dumpsys activity exit-info com.kitsunescan.lab > build/r8-smoke-diagnostics/app-exit-info.txt 2>&1 || true
+            adb shell dumpsys activity exit-info com.kitsunescan.lab.test > build/r8-smoke-diagnostics/test-exit-info.txt 2>&1 || true
+            python scripts/verify_r8_smoke.py app/build/outputs/androidTest-results/connected/release/flavors/standard
+            test "$r8_status" -eq 0
       - name: Upload instrumented test report
         if: always()
         uses: actions/upload-artifact@v4
@@ -303,7 +313,8 @@ jobs:
           path: |
             engine-android/build/outputs/androidTest-results/connected/
             app/build/outputs/androidTest-results/connected/
-          if-no-files-found: warn
+            build/r8-smoke-diagnostics/
+          if-no-files-found: error
   pr-merge-compat:
     needs: detect-changes
     if: github.event_name == 'pull_request' && needs.detect-changes.outputs.run_android == 'true'
