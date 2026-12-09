@@ -269,6 +269,20 @@ class RestorationContractTest {
                         finally { initialComposed.recycle() }
                         assertNotNull(initialStats)
                         val originalRuns = cache.initialOutput.execution.modelRunCount
+                        // Invalid sizes fail before evaluating even an empty batch or
+                        // invoking cancellation/visitor callbacks.
+                        for (edge in listOf(-1, 0)) {
+                            assertThrows(IllegalArgumentException::class.java) {
+                                cache.recomposeWithPreviews(initial, emptyList(), maxEdge = edge,
+                                    cancelled = { error("validated too late") }) { _, _ -> error("unexpected preview") }
+                            }
+                        }
+                        assertThrows(IllegalArgumentException::class.java) {
+                            cache.renderBatch(initial, emptyList(), maxEdge = -1,
+                                cancelled = { error("validated too late") }) { _, _ -> error("unexpected preview") }
+                        }
+                        assertNull(cache.renderBatch(initial.copy(expansionMode = AiMaskExpansionMode.NONE),
+                            emptyList(), maxEdge = 0) { _, _ -> error("unexpected preview") })
                         for (policy in policies) {
                             val one = engine.restore(model, source, profile, runtime, ExperimentalRestorationOptions(composition = policy))
                             try {

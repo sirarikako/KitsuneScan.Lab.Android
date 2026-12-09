@@ -52,6 +52,13 @@ data class QualityComposition(
     }
     val hasSpatialPostprocessing: Boolean get() =
         mode != AiOutputMode.FULL && expansionMode == AiMaskExpansionMode.MORPHOLOGICAL && dilationRadius > 0
+
+    val effectiveDilationRadius: Int get() = if (hasSpatialPostprocessing) dilationRadius else 0
+}
+
+@ExperimentalRestorationApi
+object QualityDiagnosticsContract {
+    const val INK_LUMA_THRESHOLD = 192
 }
 
 @ExperimentalRestorationApi
@@ -154,6 +161,7 @@ class RecomposableRestoration internal constructor(
         cancelled: () -> Boolean = { false },
         visitor: (QualityImage, Bitmap) -> Unit
     ): QualityStatistics? {
+        require(maxEdge >= 0)
         val evaluated = requireArtifacts().evaluate(composition, cancelled)
         for (kind in kinds.distinct()) visitor(kind, evaluated.render(kind, maxEdge))
         return if (includeStatistics) evaluated.statistics() else null
@@ -175,6 +183,7 @@ class RecomposableRestoration internal constructor(
         onStatistics: ((QualityStatistics) -> Unit)? = null,
         visitor: (QualityImage, Bitmap) -> Unit
     ): RecompositionOutput {
+        require(maxEdge > 0)
         val started = SystemClock.elapsedRealtime()
         val evaluated = requireArtifacts().evaluate(composition, cancelled)
         val inference = evaluated.render(QualityImage.COMPOSED, 0)
@@ -229,7 +238,7 @@ internal object QualityAlgorithms {
             }
         }
 
-    const val INK_LUMA_THRESHOLD = 192
+    const val INK_LUMA_THRESHOLD = QualityDiagnosticsContract.INK_LUMA_THRESHOLD
     fun luma(argb: Int): Int =
         (77 * ((argb ushr 16) and 255) + 150 * ((argb ushr 8) and 255) + 29 * (argb and 255) + 128) ushr 8
 

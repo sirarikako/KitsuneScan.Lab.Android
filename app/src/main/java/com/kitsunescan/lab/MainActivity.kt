@@ -326,9 +326,9 @@ private fun ResultPage(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
 @Composable
 private fun ComparisonArea(vm: LabViewModel, modifier: Modifier) {
     val (left, right) = vm.pair
-    // The left reference is fixed during recomposition. Both panes use its coordinate grid,
-    // not the rounded dimensions of alternating 1200/1600 px preview bitmaps.
-    val comparisonGrid = (left ?: right)?.let { it.width to it.height }
+    // Both panes use the committed source grid, even when both displayed
+    // masks alternate between rounded 1200/1600 px previews.
+    val comparisonGrid = vm.comparisonGrid
     val labels = vm.comparisonNames[vm.compareIndex].split(" / ")
     Column(modifier) {
         Choice("比较图像（同一坐标网格）", vm.compareIndex, vm.availableComparisons.map { it.ordinal to it.label }, true, onChange = vm::selectComparison)

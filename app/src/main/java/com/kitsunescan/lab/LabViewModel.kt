@@ -33,7 +33,16 @@ internal enum class LabComparison(val label: String) {
     BASE_FINAL("基础原图 / 最终输出"),
     THRESHOLD_EXPANDED("原始阈值掩膜 / 处理后掩膜"),
     SCORE_HARD("手写分数 / 强制擦白掩膜"),
-    INPUT_ERASED("二值模型输入 / 实际擦除掩膜")
+    INPUT_ERASED("二值模型输入 / 实际擦除掩膜");
+
+    fun dragPreviewKinds(): List<QualityImage> = when (this) {
+        INPUT_COMPOSED, RAW_COMPOSED -> listOf(QualityImage.COMPOSED)
+        SCORE_THRESHOLD -> listOf(QualityImage.THRESHOLD_MASK)
+        THRESHOLD_EXPANDED -> listOf(QualityImage.THRESHOLD_MASK, QualityImage.EFFECTIVE_MASK)
+        SCORE_HARD -> listOf(QualityImage.HARD_ERASE_MASK)
+        INPUT_ERASED -> listOf(QualityImage.ACTUAL_ERASED_MASK)
+        INPUT_RAW, ORIGINAL_COLOR, COLOR_MASK, BASE_FINAL -> emptyList()
+    }
 }
 
 internal data class LabConfig(
@@ -248,6 +257,10 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             else -> true
         }
     }
+    val comparisonGrid: Pair<Int, Int>? get() = output?.effectiveConfig?.let { cfg ->
+        if (compareIndex == LabComparison.BASE_FINAL.ordinal) cfg.inputWidth to cfg.inputHeight
+        else cfg.inferenceWidth to cfg.inferenceHeight
+    }
     val pair: Pair<Bitmap?, Bitmap?> get() {
         val images = comparisonPreviews
         return when (compareIndex) {
@@ -289,7 +302,20 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
     fun navigate(target: Int) { finishThreshold(); page = target; fullscreen = false }
     fun showFullscreen(value: Boolean) { fullscreen = value && hasResult }
-    fun selectComparison(index: Int) { if (LabComparison.entries.getOrNull(index) !in availableComparisons) return; compareIndex = index; savedOptions.saveComparison(index); resetZoom() }
+    fun selectComparison(index: Int) {
+        if (LabComparison.entries.getOrNull(index) !in availableComparisons || index == compareIndex) return
+        compareIndex = index
+        savedOptions.saveComparison(index)
+        resetZoom()
+        // A running drag preview belongs to the old visible pair. Never invalidate
+        // the full-grid commit just because the user changes the comparison.
+        if (draggingThreshold && !recomposing) {
+            transientPreview = null
+            previewGeneration.incrementAndGet()
+            handler.removeCallbacks(dragAdjustment)
+            if (!dragExactOnly) handler.post(dragAdjustment)
+        }
+    }
     private fun ensureComparison() { if (LabComparison.entries[compareIndex] !in availableComparisons) { compareIndex = 0; savedOptions.saveComparison(0) } }
     fun resetZoom() { zoom = 1f; centerX = 0.5f; centerY = 0.5f }
     fun updateViewport(newZoom: Float, x: Float, y: Float) {
@@ -533,10 +559,10 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
 
     private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
-        maxEdge: Int = 1600, stop: () -> Boolean = { cancelled.get() }): Map<QualityImage, Bitmap> {
+        kinds: List<QualityImage>, maxEdge: Int, stop: () -> Boolean): Map<QualityImage, Bitmap> {
         val images = mutableMapOf<QualityImage, Bitmap>()
         try {
-            cache.renderBatch(policy, previewKinds(policy), maxEdge, cancelled = stop) { kind, bitmap -> images[kind] = bitmap }
+            cache.renderBatch(policy, kinds, maxEdge, cancelled = stop) { kind, bitmap -> images[kind] = bitmap }
             return images
         } catch (t: Throwable) { images.values.forEach { it.recycle() }; throw t }
     }
@@ -547,10 +573,12 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val ticket = previewGeneration.get()
         val policy = selectedComposition()
         if (policy.hasSpatialPostprocessing) return
+        val kinds = LabComparison.entries[compareIndex].dragPreviewKinds()
+        if (kinds.isEmpty()) return
         previewRunning = true
         executor.execute {
             val images = try {
-                makePreview(cache, policy, maxEdge = 1200, stop = { previewGeneration.get() != ticket })
+                makePreview(cache, policy, kinds, maxEdge = 1200, stop = { previewGeneration.get() != ticket })
             } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
             runOnUiThread {
                 previewRunning = false
@@ -664,7 +692,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                         transientPreview = null
                         selectedPolicy = composition
                         ensureComparison()
-                        status = "重新合成失败：${t.message}"
+                        status = if (t is CancellationException && cancelled.get()) "重新合成已取消"
+                        else "重新合成失败：${t.message}"
                         controls(false)
                     }
                 }

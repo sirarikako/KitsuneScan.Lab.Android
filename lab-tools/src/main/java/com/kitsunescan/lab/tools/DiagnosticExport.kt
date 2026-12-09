@@ -8,6 +8,7 @@ import com.kitsunescan.restoration.RecomposableRestoration
 import com.kitsunescan.restoration.QualityComposition
 import com.kitsunescan.restoration.QualityImage
 import com.kitsunescan.restoration.QualityStatistics
+import com.kitsunescan.restoration.QualityDiagnosticsContract
 import org.json.JSONObject
 import java.io.OutputStream
 import java.util.zip.ZipEntry
@@ -81,13 +82,15 @@ class DiagnosticExport(
         put("handwriting_threshold", composition.handwritingThreshold.toDouble())
         put("hard_erase_threshold", composition.hardEraseThreshold.toDouble())
         put("ai_mask_expansion_mode", composition.expansionMode.name)
-        put("ai_mask_dilation_radius", composition.dilationRadius)
+        val effectiveRadius = composition.effectiveDilationRadius
+        put("ai_mask_dilation_requested_radius", composition.dilationRadius)
+        put("ai_mask_dilation_radius", effectiveRadius)
         put("ai_mask_dilation_grid", "inference")
-        put("ai_mask_dilation_approx_input_px", composition.dilationRadius.toDouble() * cfg.inputWidth / cfg.inferenceWidth)
-        put("ai_mask_dilation_approx_input_px_y", composition.dilationRadius.toDouble() * cfg.inputHeight / cfg.inferenceHeight)
+        put("ai_mask_dilation_approx_input_px", effectiveRadius.toDouble() * cfg.inputWidth / cfg.inferenceWidth)
+        put("ai_mask_dilation_approx_input_px_y", effectiveRadius.toDouble() * cfg.inputHeight / cfg.inferenceHeight)
         put("ai_mask_expansion_target", composition.expansionTarget.name)
-        put("postprocess_algorithm_version", "p1-v1")
-        put("ink_luma_threshold", 192)
+        put("postprocess_algorithm_version", "p1-v2")
+        put("ink_luma_threshold", QualityDiagnosticsContract.INK_LUMA_THRESHOLD)
         put("active_postprocess_stages", org.json.JSONArray(buildList {
             add(composition.mode.name)
             if (composition.hasSpatialPostprocessing) add("MORPHOLOGICAL")
@@ -187,8 +190,8 @@ class DiagnosticExport(
         j.put("mask_coverage", JSONObject().apply { s.maskPixels.forEach { (kind, count) ->
             put(kind.name, count.toDouble() / area)
         } })
-        j.put("actual_erased_mask_semantics", "binary_black_and_composed_luma_gte_192")
-        j.put("added_ink_mask_semantics", "binary_white_and_composed_luma_lt_192")
+        j.put("actual_erased_mask_semantics", "binary_black_and_composed_luma_gte_${QualityDiagnosticsContract.INK_LUMA_THRESHOLD}")
+        j.put("added_ink_mask_semantics", "binary_white_and_composed_luma_lt_${QualityDiagnosticsContract.INK_LUMA_THRESHOLD}")
         if (QualityImage.REPLACEMENT_MASK in s.maskPixels) j.put("ai_replacement_mask_semantics", "effective_ai_replacement_excluding_hard_erase")
         if (QualityImage.HARD_ERASE_MASK in s.maskPixels) j.put("ai_hard_erase_mask_semantics", "effective_force_white")
         if (QualityImage.EXPANDED_MASK in s.maskPixels) j.put("ai_expanded_mask_semantics", "union_of_expanded_selected_target_masks_including_seeds")

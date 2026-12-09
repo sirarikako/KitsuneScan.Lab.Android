@@ -162,10 +162,49 @@ class LabWorkspaceRecreationTest {
                     scenario.onActivity { a ->
                         assertTrue("Full result must replace the drag preview", a.lab.pair.second !== dragPreview)
                     }
+                    // Both sides of comparison 7 are transient masks. Their reference grid
+                    // must remain constant when switching from committed to drag previews.
+                    var stableGrid: Pair<Int, Int>? = null
+                    var oldMasks: Pair<Bitmap?, Bitmap?>? = null
                     scenario.onActivity { a ->
                         val vm = a.lab
+                        vm.selectComparison(LabComparison.THRESHOLD_EXPANDED.ordinal)
+                        stableGrid = checkNotNull(vm.comparisonGrid)
+                        oldMasks = vm.pair
+                        vm.changeThreshold(9)
+                    }
+                    val maskDeadline = SystemClock.elapsedRealtime() + 15_000L
+                    var masksUpdated = false
+                    do {
+                        scenario.onActivity { a ->
+                            val vm = a.lab
+                            assertEquals(stableGrid, vm.comparisonGrid)
+                            masksUpdated = vm.pair.first !== oldMasks?.first && vm.pair.second !== oldMasks?.second
+                        }
+                        if (masksUpdated) break
+                        SystemClock.sleep(50)
+                    } while (SystemClock.elapsedRealtime() < maskDeadline)
+                    assertTrue("Both visible mask previews must update", masksUpdated)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        vm.selectComparison(LabComparison.INPUT_COMPOSED.ordinal)
+                        vm.changeThreshold(8)
+                        vm.finishThreshold()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        vm.changeThreshold(7)
+                        vm.finishThreshold()
+                        vm.cancel()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        assertEquals("重新合成已取消", vm.status)
                         assertEquals(8, vm.thresholdStep)
-                        assertTrue(vm.status, vm.lastReport.contains("无模型执行"))
+                        assertTrue(vm.canSave && vm.canExport)
+                        assertTrue(vm.lastReport.contains("无模型执行"))
                         vm.savePng(Uri.fromFile(png))
                     }
                     awaitIdle(scenario)
@@ -185,6 +224,11 @@ class LabWorkspaceRecreationTest {
                         assertTrue(archive.getEntry("ai_hard_erase_mask.png") == null)
                         assertTrue(archive.getEntry("ai_expanded_mask.png") == null)
                         assertTrue(archive.getEntry("ai_threshold_mask.png") != null)
+                        val metadata = org.json.JSONObject(archive.getInputStream(archive.getEntry("metadata.json")).bufferedReader().use { it.readText() })
+                        assertEquals(0, metadata.getInt("ai_mask_dilation_radius"))
+                        assertEquals(0.0, metadata.getDouble("ai_mask_dilation_approx_input_px"), 0.0)
+                        assertEquals(0.0, metadata.getDouble("ai_mask_dilation_approx_input_px_y"), 0.0)
+                        assertEquals(192, metadata.getInt("ink_luma_threshold"))
                     }
                     scenario.onActivity { a ->
                         a.lab.navigate(2)

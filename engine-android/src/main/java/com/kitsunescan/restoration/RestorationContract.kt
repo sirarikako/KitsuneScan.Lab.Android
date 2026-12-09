@@ -793,6 +793,11 @@ class AndroidRestorationEngine internal constructor(
                         interpolation = profile.interpolation
                     )
                     val restoreGridMs = SystemClock.elapsedRealtime() - restoreStart
+                    // Diagnostics need raw.result and the caller owns finalOutput, but
+                    // the temporary inference-resolution composition is no longer needed.
+                    listOfNotNull(composedInference, protectedInference).distinct()
+                        .filter { it !== raw.result && it !== finalOutput }
+                        .forEach { if (!it.isRecycled) it.recycle() }
                     if (cancelled()) throw CancellationException("已取消")
 
                     val scaleReport = "输入图 ${source.width}×${source.height} → 推理 ${scaled.width}×${scaled.height} → 输出 ${finalOutput.width}×${finalOutput.height} | " +
@@ -831,13 +836,7 @@ class AndroidRestorationEngine internal constructor(
                             )
                         )
                         transferredScaledToDiagnostics = scaled !== source
-                        listOfNotNull(composedInference, protectedInference).distinct()
-                            .filter { it !== raw.result && it !== finalOutput }
-                            .forEach { if (!it.isRecycled) it.recycle() }
                     } else {
-                        listOfNotNull(composedInference, protectedInference).distinct()
-                            .filter { it !== raw.result && it !== finalOutput }
-                            .forEach { if (!it.isRecycled) it.recycle() }
                         if (raw.result !== finalOutput) {
                             raw.result.recycle()
                         }

@@ -44,7 +44,9 @@ internal class QualityEvaluation(
             checkCancelled()
             return values
         }
-        replacementExpanded = if (replacement) mask(::baseReplacement) else null
+        // High-confidence handwriting also seeds the AI repair fringe; hard erase
+        // still wins only at its own effective mask, never via replacement dilation.
+        replacementExpanded = if (replacement) mask { i -> score[i] >= policy.handwritingThreshold } else null
         hardExpanded = if (hard) mask(::baseHard) else null
         expansionMs = (System.nanoTime() - started) / 1_000_000
     }

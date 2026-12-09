@@ -50,6 +50,29 @@ class P1PostProcessorTest {
         assertEquals(s.copy(expansionMs = 0, statisticsMs = 0), evaluation.statistics().copy(expansionMs = 0, statisticsMs = 0))
     }
 
+    @Test fun highScoreAloneSeedsRepairFringeButNotHardErase() {
+        val policy = QualityComposition(AiOutputMode.HYBRID, 0.5f, 0.8f,
+            AiMaskExpansionMode.MORPHOLOGICAL, 1)
+        val scores = floatArrayOf(0f, 0f, 0.9f, 0f, 0f)
+        val binary = ByteArray(5)
+        val raw = IntArray(5) { gray }
+        val dilate: (ByteArray, Int, Int, Int) -> Unit = { data, width, _, radius ->
+            val copy = data.copyOf()
+            for (i in data.indices) if ((maxOf(0, i-radius)..minOf(width-1, i+radius)).any { copy[it] != 0.toByte() }) data[i] = -1
+        }
+        val expanded = QualityEvaluation(binary, raw, scores, 5, 1, policy, { false }, dilate)
+        assertArrayEquals(intArrayOf(black, gray, white, gray, black), IntArray(5) { expanded.composed(it) })
+        assertArrayEquals(intArrayOf(black, white, black, white, black), IntArray(5) { expanded.pixel(QualityImage.REPLACEMENT_MASK, it) })
+        assertArrayEquals(intArrayOf(black, black, white, black, black), IntArray(5) { expanded.pixel(QualityImage.HARD_ERASE_MASK, it) })
+        val unexpanded = QualityEvaluation(binary, raw, scores, 5, 1,
+            policy.copy(expansionMode = AiMaskExpansionMode.NONE), { false }, noNative)
+        assertArrayEquals(intArrayOf(black, black, white, black, black), IntArray(5) { unexpanded.composed(it) })
+        assertEquals(0, policy.copy(expansionMode = AiMaskExpansionMode.NONE).effectiveDilationRadius)
+        assertEquals(0, policy.copy(mode = AiOutputMode.FULL).effectiveDilationRadius)
+        assertEquals(0, policy.copy(dilationRadius = 0).effectiveDilationRadius)
+        assertEquals(1, policy.effectiveDilationRadius)
+    }
+
     @Test fun independentTargetsAndPriority() {
         val binary = ByteArray(7)
         val raw = IntArray(7) { gray }
@@ -64,7 +87,11 @@ class P1PostProcessorTest {
         fun evaluate(target: AiMaskExpansionTarget) = QualityEvaluation(binary, raw, scores, 7, 1,
             policy.copy(expansionTarget = target), { false }, dilate)
         val replacement = evaluate(AiMaskExpansionTarget.REPLACEMENT_ONLY)
-        assertArrayEquals(intArrayOf(gray, gray, gray, white, black, black, black), IntArray(7) { replacement.composed(it) })
+        assertArrayEquals(intArrayOf(gray, gray, gray, white, gray, black, black), IntArray(7) { replacement.composed(it) })
+        assertEquals(white, replacement.pixel(QualityImage.REPLACEMENT_MASK, 4))
+        assertEquals(black, replacement.pixel(QualityImage.HARD_ERASE_MASK, 4))
+        assertEquals(black, replacement.pixel(QualityImage.REPLACEMENT_MASK, 3))
+        assertEquals(white, replacement.pixel(QualityImage.HARD_ERASE_MASK, 3))
         assertEquals(black, replacement.pixel(QualityImage.HARD_ERASE_MASK, 2))
         val both = evaluate(AiMaskExpansionTarget.BOTH)
         assertArrayEquals(intArrayOf(gray, gray, white, white, white, black, black), IntArray(7) { both.composed(it) })
