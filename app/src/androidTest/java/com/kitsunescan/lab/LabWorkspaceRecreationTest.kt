@@ -127,12 +127,39 @@ class LabWorkspaceRecreationTest {
                         vm.changeMode(1)
                     }
                     awaitIdle(scenario)
+                    var committedPreview: Bitmap? = null
                     scenario.onActivity { a ->
                         assertTrue(a.lab.status, a.lab.canSave)
+                        a.lab.showFullscreen(false)
+                        a.lab.selectComparison(0)
+                        committedPreview = checkNotNull(a.lab.pair.second)
                         a.lab.changeThreshold(8)
+                        assertFalse(a.lab.canSave)
+                        assertFalse(a.lab.canExport)
+                    }
+                    val dragDeadline = SystemClock.elapsedRealtime() + 15_000L
+                    var dragPreview: Bitmap? = null
+                    do {
+                        scenario.onActivity { a ->
+                            a.lab.pair.second?.takeIf { it !== committedPreview }?.let { dragPreview = it }
+                        }
+                        if (dragPreview != null) break
+                        SystemClock.sleep(50)
+                    } while (SystemClock.elapsedRealtime() < dragDeadline)
+                    assertTrue("Drag preview was not published", dragPreview != null)
+                    scenario.onActivity { a ->
+                        val preview = checkNotNull(dragPreview)
+                        assertSame(preview, a.lab.pair.second)
                         a.lab.finishThreshold()
+                        // A commit must not briefly switch back to the old image.
+                        assertSame(preview, a.lab.pair.second)
+                        assertFalse(a.lab.canSave)
+                        assertFalse(a.lab.canExport)
                     }
                     awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        assertTrue("Full result must replace the drag preview", a.lab.pair.second !== dragPreview)
+                    }
                     scenario.onActivity { a ->
                         val vm = a.lab
                         assertEquals(8, vm.thresholdStep)

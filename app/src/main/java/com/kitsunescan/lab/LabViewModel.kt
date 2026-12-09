@@ -490,19 +490,21 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    private fun clearDragPreview() {
-        previewGeneration.incrementAndGet()
-        handler.removeCallbacks(dragAdjustment)
-        transientPreview = null
-    }
-
     private fun applyComposition() {
         val cache = retained ?: return
         if (busy || destroyed || draggingThreshold) return
         handler.removeCallbacks(adjustment)
-        clearDragPreview()
+        previewGeneration.incrementAndGet()
+        handler.removeCallbacks(dragAdjustment)
         val policy = selectedComposition()
-        if (policy == composition) { status = lastReport; controls(false); return }
+        if (policy == composition) {
+            transientPreview = null
+            status = lastReport
+            controls(false)
+            return
+        }
+        // Keep the last published drag preview visible until the full replacement is ready.
+        // The generation change prevents late drag work from overwriting the commit.
         cancelled.set(false)
         controls(true)
         status = "重新合成（不调用模型）…"
@@ -532,6 +534,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     savedOptions.saveComposition(policy.mode.ordinal, (policy.handwritingThreshold * 20).roundToInt())
                     composedPreview = images.first
                     maskPreview = images.second
+                    transientPreview = null
                     diagnosticExport = export
                     displayFinal = finalImage
                     old?.bitmap?.takeIf { it !== cache.initialOutput.bitmap }?.recycle()
@@ -545,6 +548,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 preview?.first?.recycle(); preview?.second?.recycle(); finalPreview?.recycle()
                 runOnUiThread {
                     if (!destroyed) {
+                        transientPreview = null
                         modeIndex = composition.mode.ordinal
                         thresholdStep = (composition.handwritingThreshold * 20).roundToInt()
                         status = "重新合成失败：${t.message}"

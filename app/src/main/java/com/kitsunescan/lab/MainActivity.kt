@@ -29,11 +29,15 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -94,13 +98,21 @@ private fun LabWorkspace(vm: LabViewModel) {
             Column(Modifier.fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 16.dp, vertical = 6.dp)) {
+                // Keep the measured header unchanged when preview/commit toggles busy or cancel.
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("KitsuneScan Lab", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Text("KitsuneScan Lab", style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (vm.fullscreen) TextButton(onClick = { vm.showFullscreen(false) }) { Text("退出全屏") }
-                    if (vm.cancellable) TextButton(onClick = vm::cancel) { Text("取消") }
+                    TextButton(onClick = vm::cancel, enabled = vm.cancellable,
+                        modifier = if (vm.cancellable) Modifier else Modifier.alpha(0f).clearAndSetSemantics {}) {
+                        Text("取消", maxLines = 1)
+                    }
                 }
-                if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(vm.status.lineSequence().firstOrNull().orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                Box(Modifier.fillMaxWidth().height(4.dp)) {
+                    if (vm.busy) LinearProgressIndicator(Modifier.fillMaxSize())
+                }
+                Text(vm.status.lineSequence().firstOrNull().orEmpty(), style = MaterialTheme.typography.bodySmall,
+                    minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         },
         bottomBar = {
@@ -314,17 +326,20 @@ private fun ResultPage(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
 @Composable
 private fun ComparisonArea(vm: LabViewModel, modifier: Modifier) {
     val (left, right) = vm.pair
+    // The left reference is fixed during recomposition. Both panes use its coordinate grid,
+    // not the rounded dimensions of alternating 1200/1600 px preview bitmaps.
+    val comparisonGrid = (left ?: right)?.let { it.width to it.height }
     val labels = vm.comparisonNames[vm.compareIndex].split(" / ")
     Column(modifier) {
         Choice("比较图像（同一坐标网格）", vm.compareIndex, vm.comparisonNames.mapIndexed { i, n -> i to n }, true, onChange = vm::selectComparison)
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(labels.first(), style = MaterialTheme.typography.labelSmall)
-                ComparisonImage(left, labels.first(), vm, Modifier.weight(1f).fillMaxWidth())
+                ComparisonImage(left, labels.first(), vm, Modifier.weight(1f).fillMaxWidth(), comparisonGrid)
             }
             Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(labels.last(), style = MaterialTheme.typography.labelSmall)
-                ComparisonImage(right, labels.last(), vm, Modifier.weight(1f).fillMaxWidth())
+                ComparisonImage(right, labels.last(), vm, Modifier.weight(1f).fillMaxWidth(), comparisonGrid)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -337,18 +352,21 @@ private fun ComparisonArea(vm: LabViewModel, modifier: Modifier) {
 }
 
 @Composable
-private fun ComparisonImage(bitmap: Bitmap?, label: String, vm: LabViewModel, modifier: Modifier) {
+private fun ComparisonImage(bitmap: Bitmap?, label: String, vm: LabViewModel, modifier: Modifier,
+                            grid: Pair<Int, Int>?) {
     if (bitmap == null) {
         Box(modifier, contentAlignment = Alignment.Center) { Text("未生成", style = MaterialTheme.typography.bodySmall) }
         return
     }
-    BoxWithConstraints(modifier.clipToBounds().pointerInput(bitmap) {
+    val gridWidth = grid?.first ?: bitmap.width
+    val gridHeight = grid?.second ?: bitmap.height
+    BoxWithConstraints(modifier.clipToBounds().pointerInput(gridWidth, gridHeight) {
         detectTransformGestures { _, pan, zoomChange, _ ->
             if (size.width <= 0 || size.height <= 0) return@detectTransformGestures
-            val fit = min(size.width.toFloat() / bitmap.width, size.height.toFloat() / bitmap.height)
+            val fit = min(size.width.toFloat() / gridWidth, size.height.toFloat() / gridHeight)
             val next = (vm.zoom * zoomChange).coerceIn(1f, 8f)
-            val dw = bitmap.width * fit * next
-            val dh = bitmap.height * fit * next
+            val dw = gridWidth * fit * next
+            val dh = gridHeight * fit * next
             val cx = ComparisonPan.clampCenter(vm.centerX, size.width.toFloat(), dw)
             val cy = ComparisonPan.clampCenter(vm.centerY, size.height.toFloat(), dh)
             vm.updateViewport(next, ComparisonPan.clampCenter(cx - pan.x / dw, size.width.toFloat(), dw),
@@ -358,14 +376,17 @@ private fun ComparisonImage(bitmap: Bitmap?, label: String, vm: LabViewModel, mo
         val vw = constraints.maxWidth.toFloat()
         val vh = constraints.maxHeight.toFloat()
         if (vw > 0 && vh > 0) {
-            val fit = min(vw / bitmap.width, vh / bitmap.height)
+            val fit = min(vw / gridWidth, vh / gridHeight)
             val zoom = vm.zoom
-            val dw = bitmap.width * fit * zoom
-            val dh = bitmap.height * fit * zoom
+            val dw = gridWidth * fit * zoom
+            val dh = gridHeight * fit * zoom
             val cx = ComparisonPan.clampCenter(vm.centerX, vw, dw)
             val cy = ComparisonPan.clampCenter(vm.centerY, vh, dh)
-            Image(bitmap.asImageBitmap(), contentDescription = label, contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
+            val density = LocalDensity.current
+            val fittedWidth = with(density) { (gridWidth * fit).toDp() }
+            val fittedHeight = with(density) { (gridHeight * fit).toDp() }
+            Image(bitmap.asImageBitmap(), contentDescription = label, contentScale = ContentScale.FillBounds,
+                modifier = Modifier.align(Alignment.Center).size(fittedWidth, fittedHeight).graphicsLayer {
                     scaleX = zoom; scaleY = zoom
                     translationX = (0.5f - cx) * dw; translationY = (0.5f - cy) * dh
                 })
