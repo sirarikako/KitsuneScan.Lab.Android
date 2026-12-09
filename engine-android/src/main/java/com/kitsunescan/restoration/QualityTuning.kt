@@ -7,17 +7,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 
-@ExperimentalRestorationApi
 enum class AiOutputMode { FULL, MASKED, HARD_ERASE, HYBRID }
 
-@ExperimentalRestorationApi
 enum class AiMaskExpansionMode { NONE, MORPHOLOGICAL, HYSTERESIS_CONNECTED }
 
-@ExperimentalRestorationApi
 enum class AiMaskExpansionTarget { REPLACEMENT_ONLY, HARD_ERASE_ONLY, BOTH }
 
-@ExperimentalRestorationApi
 enum class MirrorEnhancement { NONE, HORIZONTAL_FLIP }
+
+/** Production options; color preprocessing and diagnostic knobs are intentionally excluded. */
+data class RestorationOptions(
+    val mirror: MirrorEnhancement = MirrorEnhancement.NONE,
+    val composition: QualityComposition = QualityComposition()
+)
 
 /** Inference-affecting options, independent of runtime and composition policy. */
 @ExperimentalRestorationApi
@@ -26,7 +28,6 @@ data class QualityInferenceOptions(
     val color: ColorPreeraseOptions = ColorPreeraseOptions()
 )
 
-@ExperimentalRestorationApi
 data class ResidualCleanupOptions(
     val enabled: Boolean = false,
     val minCandidateScore: Float = 0.15f,
@@ -36,13 +37,12 @@ data class ResidualCleanupOptions(
 ) {
     init {
         require(minCandidateScore.isFinite() && minCandidateScore in 0f..1f)
-        require(maxNeighborDistance in 1..8)
+        require(maxNeighborDistance in 1..12)
         require(maxComponentArea in 1..5000)
         require(minScorePixelRatio.isFinite() && minScorePixelRatio in 0f..1f)
     }
 }
 
-@ExperimentalRestorationApi
 data class NoiseCleanupOptions(
     val enabled: Boolean = false,
     val maxNoiseArea: Int = 16,
@@ -58,7 +58,6 @@ data class NoiseCleanupOptions(
 }
 
 /** Score is an uncalibrated model score, not a probability. */
-@ExperimentalRestorationApi
 data class QualityComposition(
     val mode: AiOutputMode = AiOutputMode.FULL,
     val handwritingThreshold: Float = 0.5f,
@@ -84,6 +83,7 @@ data class QualityComposition(
         require(connectedMaxDistance in 1..12)
     }
     internal fun requiresArtifacts(): Boolean = mode != AiOutputMode.FULL || residualCleanup.enabled || noiseCleanup.enabled
+    @ExperimentalRestorationApi
     fun applicableMasks(): List<QualityImage> = buildList {
         if (mode == AiOutputMode.MASKED || mode == AiOutputMode.HYBRID) add(QualityImage.REPLACEMENT_MASK)
         if (mode == AiOutputMode.HARD_ERASE || mode == AiOutputMode.HYBRID) add(QualityImage.HARD_ERASE_MASK)
@@ -133,7 +133,6 @@ data class QualityStatistics(
     val cleanupNeighborhoodMs: Long = 0
 )
 
-@ExperimentalRestorationApi
 data class RecompositionOutput(
     val output: RestorationOutput,
     val composition: QualityComposition,
@@ -180,15 +179,17 @@ internal class QualityArtifacts(
  * Changing source/model/profile/inference settings requires a new snapshot.
  * Session release (including closing the engine) does not invalidate a live snapshot.
  */
-@ExperimentalRestorationApi
+@OptIn(ExperimentalRestorationApi::class)
 class RecomposableRestoration internal constructor(
     val initialOutput: RestorationOutput,
+    @ExperimentalRestorationApi
     val inferenceOptions: QualityInferenceOptions,
     val initialComposition: QualityComposition,
     private var artifacts: QualityArtifacts?
 ) : AutoCloseable {
     private fun requireArtifacts(): QualityArtifacts = checkNotNull(artifacts) { "Inference snapshot closed" }
 
+    @ExperimentalRestorationApi
     @Synchronized
     fun copyInferenceImage(
         kind: QualityImage,
@@ -197,6 +198,7 @@ class RecomposableRestoration internal constructor(
     ): Bitmap = requireArtifacts().render(kind, composition, cancelled)
 
     /** Nearest-center sample of the composed inference grid, for previews only. */
+    @ExperimentalRestorationApi
     @Synchronized
     fun copyPreviewImage(kind: QualityImage, composition: QualityComposition, maxEdge: Int = 1200, cancelled: () -> Boolean = { false }): Bitmap {
         require(maxEdge > 0)
@@ -206,6 +208,7 @@ class RecomposableRestoration internal constructor(
     /** One spatial evaluation, with caller-owned images delivered one at a time.
      * If the visitor throws, it must release any images already delivered.
      */
+    @ExperimentalRestorationApi
     @Synchronized
     fun renderBatch(
         composition: QualityComposition,
@@ -221,6 +224,14 @@ class RecomposableRestoration internal constructor(
         return if (includeStatistics) evaluated.statistics() else null
     }
 
+    /** Full-grid evaluation, then nearest-center inference-grid sampling. Caller owns the preview. */
+    @Synchronized
+    fun copyComposedPreview(
+        composition: QualityComposition,
+        maxEdge: Int = 1200,
+        cancelled: () -> Boolean = { false }
+    ): Bitmap = copyPreviewImage(QualityImage.COMPOSED, composition, maxEdge, cancelled)
+
     @Synchronized
     fun recompose(
         composition: QualityComposition,
@@ -228,6 +239,7 @@ class RecomposableRestoration internal constructor(
     ): RecompositionOutput = recomposeWithPreviews(composition, emptyList(), cancelled = cancelled) { _, bitmap -> bitmap.recycle() }
 
     /** Reuses the same full-grid evaluation for output and requested previews. */
+    @ExperimentalRestorationApi
     @Synchronized
     fun recomposeWithPreviews(
         composition: QualityComposition,
@@ -268,6 +280,7 @@ class RecomposableRestoration internal constructor(
         }
     }
 
+    @ExperimentalRestorationApi
     @Synchronized
     fun writeScores(destination: OutputStream, cancelled: () -> Boolean = { false }) =
         requireArtifacts().writeScores(destination, cancelled)
