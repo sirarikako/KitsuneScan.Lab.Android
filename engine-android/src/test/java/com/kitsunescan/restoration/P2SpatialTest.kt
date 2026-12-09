@@ -182,7 +182,7 @@ class P2SpatialTest {
         val seeds=listOf(0,18*w+20)
         for (i in seeds) { binary[i]=0; raw[i]=white }
         val near=checkNotNull(SpatialCleanup.aiErasedNeighborhood(binary,raw,w,h,12){false})
-        assertEquals(13*13+25*25,near.count { it!=0.toByte() })
+        assertEquals(13*13+25*25-5*7,near.count { it!=0.toByte() })
         val expected=referenceDistances(w,h,BooleanArray(n){it in seeds},12){true}
         assertArrayEquals(ByteArray(n){(expected[it]+1).toByte()},near)
         var checks=0
