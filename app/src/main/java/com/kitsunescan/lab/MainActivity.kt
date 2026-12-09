@@ -459,7 +459,7 @@ private fun ResultControls(vm: LabViewModel, save: () -> Unit, export: () -> Uni
             P2ScoreSlider("最低候选分数", residual.minCandidateScore, vm.canAdjust, vm::finishThreshold) { n ->
                 vm.changeP2(drag = true) { it.copy(residualCleanup = it.residualCleanup.copy(minCandidateScore = n)) }
             }
-            P2IntSlider("邻域距离：${distanceLabel(residual.maxNeighborDistance)}", residual.maxNeighborDistance, 1, 8, vm.canAdjust, vm::finishThreshold) { n ->
+            P2IntSlider("邻域距离：${distanceLabel(residual.maxNeighborDistance)}", residual.maxNeighborDistance, 1, 12, vm.canAdjust, vm::finishThreshold) { n ->
                 vm.changeP2(drag = true) { it.copy(residualCleanup = it.residualCleanup.copy(maxNeighborDistance = n)) }
             }
             P2IntSlider("最大连通区域面积：${areaLabel(residual.maxComponentArea)}", residual.maxComponentArea, 1, 5000, vm.canAdjust, vm::finishThreshold) { n ->
