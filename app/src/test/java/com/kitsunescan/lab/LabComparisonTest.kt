@@ -18,7 +18,9 @@ class LabComparisonTest {
             LabComparison.BASE_FINAL to emptyList(),
             LabComparison.THRESHOLD_EXPANDED to listOf(QualityImage.THRESHOLD_MASK, QualityImage.EFFECTIVE_MASK),
             LabComparison.SCORE_HARD to listOf(QualityImage.HARD_ERASE_MASK),
-            LabComparison.INPUT_ERASED to listOf(QualityImage.ACTUAL_ERASED_MASK)
+            LabComparison.INPUT_ERASED to listOf(QualityImage.ACTUAL_ERASED_MASK),
+            LabComparison.INPUT_RESIDUAL to emptyList(),
+            LabComparison.INPUT_NOISE to emptyList()
         )
         assertEquals(LabComparison.entries.toSet(), expected.keys)
         LabComparison.entries.forEach {

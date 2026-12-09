@@ -411,31 +411,113 @@ private fun ResultControls(vm: LabViewModel, save: () -> Unit, export: () -> Uni
                 onValueChangeFinished = vm::finishThreshold, enabled = vm.canAdjust, steps = 19, valueRange = 0f..1f)
         }
     }
-    Group("02 AI 掩膜处理", if (policy.mode == AiOutputMode.FULL) "FULL 不适用" else if (policy.hasSpatialPostprocessing) "椭圆扩张 ${policy.dilationRadius}px" else "无扩张", false) {
+    val expansionSummary = when {
+        policy.mode == AiOutputMode.FULL -> "FULL 不适用"
+        !policy.hasMaskExpansion -> "无扩张"
+        policy.expansionMode == AiMaskExpansionMode.HYSTERESIS_CONNECTED -> "连通扩张 ${policy.connectedMaxDistance}px"
+        else -> "椭圆扩张 ${policy.dilationRadius}px"
+    }
+    fun distanceLabel(n: Int) = "$n px（推理网格；约 ${vm.inputDistance(n)?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "—"} 输入 px）"
+    fun areaLabel(n: Int) = "$n px²（推理网格；约 ${vm.inputArea(n)?.let { String.format(Locale.ROOT, "%.1f", it) } ?: "—"} 输入 px²）"
+    Group("02 AI 掩膜处理", expansionSummary, false) {
         val enabled = vm.canAdjust && policy.mode != AiOutputMode.FULL
         Choice("扩张方式", policy.expansionMode, listOf(AiMaskExpansionMode.NONE to "无扩张",
-            AiMaskExpansionMode.MORPHOLOGICAL to "普通形态学扩张"), enabled, onChange = vm::changeExpansion)
+            AiMaskExpansionMode.MORPHOLOGICAL to "普通形态学扩张",
+            AiMaskExpansionMode.HYSTERESIS_CONNECTED to "高低阈值连通扩张"), enabled, onChange = vm::changeExpansion)
         if (policy.expansionMode == AiMaskExpansionMode.MORPHOLOGICAL) {
-            val approx = vm.radiusInputScale?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "—"
-            Text("扩张半径：${policy.dilationRadius} px（推理网格；约 ${approx} 输入 px）")
+            Text("扩张半径：${distanceLabel(policy.dilationRadius)}")
             Slider(policy.dilationRadius.toFloat(), { vm.changeRadius(it.roundToInt()) },
                 onValueChangeFinished = vm::finishThreshold, enabled = enabled, steps = 7, valueRange = 0f..8f)
-            if (policy.mode == AiOutputMode.HYBRID && policy.dilationRadius > 0) {
-                Choice("扩张目标", policy.expansionTarget, listOf(
-                    AiMaskExpansionTarget.REPLACEMENT_ONLY to "仅 AI 修复掩膜",
-                    AiMaskExpansionTarget.HARD_ERASE_ONLY to "仅强制擦白掩膜",
-                    AiMaskExpansionTarget.BOTH to "双掩膜分别扩张"), enabled, onChange = vm::changeExpansionTarget)
+        }
+        if (policy.expansionMode == AiMaskExpansionMode.HYSTERESIS_CONNECTED) {
+            P2ScoreSlider("种子阈值", policy.connectedSeedThreshold, enabled, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(connectedSeedThreshold = n, connectedCandidateThreshold = minOf(n, it.connectedCandidateThreshold)) }
+            }
+            P2ScoreSlider("候选阈值", policy.connectedCandidateThreshold, enabled, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(connectedCandidateThreshold = n, connectedSeedThreshold = maxOf(n, it.connectedSeedThreshold)) }
+            }
+            P2IntSlider("最大扩张距离：${distanceLabel(policy.connectedMaxDistance)}", policy.connectedMaxDistance, 1, 12, enabled, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(connectedMaxDistance = n) }
+            }
+            Toggle("限制在原始黑色笔画 1px 邻域内", policy.connectedRestrictNearOriginalInk, enabled) { value ->
+                vm.changeP2 { it.copy(connectedRestrictNearOriginalInk = value) }
+            }
+        }
+        if (policy.mode == AiOutputMode.HYBRID && policy.hasMaskExpansion) {
+            Choice("扩张目标", policy.expansionTarget, listOf(
+                AiMaskExpansionTarget.REPLACEMENT_ONLY to "仅 AI 修复掩膜",
+                AiMaskExpansionTarget.HARD_ERASE_ONLY to "仅强制擦白掩膜",
+                AiMaskExpansionTarget.BOTH to "双掩膜分别扩张"), enabled, onChange = vm::changeExpansionTarget)
+        }
+    }
+    val residual = policy.residualCleanup
+    Group("03 残留笔画清理", if (residual.enabled) "已启用" else "关闭", false) {
+        Toggle("启用残留笔画清理（可能误擦印刷内容）", residual.enabled, vm.canAdjust) { n ->
+            vm.changeP2 { it.copy(residualCleanup = it.residualCleanup.copy(enabled = n)) }
+        }
+        if (residual.enabled) {
+            P2ScoreSlider("最低候选分数", residual.minCandidateScore, vm.canAdjust, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(residualCleanup = it.residualCleanup.copy(minCandidateScore = n)) }
+            }
+            P2IntSlider("邻域距离：${distanceLabel(residual.maxNeighborDistance)}", residual.maxNeighborDistance, 1, 8, vm.canAdjust, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(residualCleanup = it.residualCleanup.copy(maxNeighborDistance = n)) }
+            }
+            P2IntSlider("最大连通区域面积：${areaLabel(residual.maxComponentArea)}", residual.maxComponentArea, 1, 5000, vm.canAdjust, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(residualCleanup = it.residualCleanup.copy(maxComponentArea = n)) }
+            }
+            P2ScoreSlider("分数证据比例", residual.minScorePixelRatio, vm.canAdjust, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(residualCleanup = it.residualCleanup.copy(minScorePixelRatio = n)) }
+            }
+        }
+    }
+    val noise = policy.noiseCleanup
+    Group("04 小噪点清理", if (noise.enabled) "已启用" else "关闭", false) {
+        Toggle("启用小噪点清理（可能误擦标点）", noise.enabled, vm.canAdjust) { n ->
+            vm.changeP2 { it.copy(noiseCleanup = it.noiseCleanup.copy(enabled = n)) }
+        }
+        if (noise.enabled) {
+            P2IntSlider("最大噪点面积：${areaLabel(noise.maxNoiseArea)}", noise.maxNoiseArea, 1, 200, vm.canAdjust, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(noiseCleanup = it.noiseCleanup.copy(maxNoiseArea = n)) }
+            }
+            P2ScoreSlider("最低平均分数证据", noise.minScoreEvidence, vm.canAdjust, vm::finishThreshold) { n ->
+                vm.changeP2(drag = true) { it.copy(noiseCleanup = it.noiseCleanup.copy(minScoreEvidence = n)) }
+            }
+            Toggle("要求靠近 AI 已擦除区域", noise.requireNearAiErased, vm.canAdjust) { n ->
+                vm.changeP2 { it.copy(noiseCleanup = it.noiseCleanup.copy(requireNearAiErased = n)) }
+            }
+            if (noise.requireNearAiErased) {
+                P2IntSlider("邻域距离：${distanceLabel(noise.maxNeighborDistance)}", noise.maxNeighborDistance, 1, 12, vm.canAdjust, vm::finishThreshold) { n ->
+                    vm.changeP2(drag = true) { it.copy(noiseCleanup = it.noiseCleanup.copy(maxNeighborDistance = n)) }
+                }
             }
         }
     }
     vm.qualityStatistics?.let {
         Text("实际擦除 ${it.actualErasedBlackPixels} / 原始黑像素 ${it.originalBlackPixels}；新增墨迹 ${it.addedInkPixels}", style = MaterialTheme.typography.bodySmall)
+        it.maskPixels[QualityImage.RESIDUAL_CLEANUP_MASK]?.let { count -> Text("残留清理：$count 墨迹像素", style = MaterialTheme.typography.bodySmall) }
+        it.maskPixels[QualityImage.NOISE_CLEANUP_MASK]?.let { count -> Text("噪点清理：$count 墨迹像素", style = MaterialTheme.typography.bodySmall) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(enabled = vm.canClear, onClick = vm::clearResult, modifier = Modifier.weight(1f)) { Text("清理") }
         OutlinedButton(enabled = vm.canExport, onClick = export, modifier = Modifier.weight(1f)) { Text("实验 ZIP") }
         Button(enabled = vm.canSave, onClick = save, modifier = Modifier.weight(1f)) { Text("保存 PNG") }
     }
+}
+
+@Composable
+private fun P2ScoreSlider(label: String, value: Float, enabled: Boolean, finish: () -> Unit, change: (Float) -> Unit) {
+    Text("$label：${String.format(Locale.ROOT, "%.2f", value)}")
+    Slider(value, { change((it * 100).roundToInt() / 100f) }, enabled = enabled,
+        onValueChangeFinished = finish, valueRange = 0f..1f)
+}
+
+@Composable
+private fun P2IntSlider(label: String, value: Int, low: Int, high: Int, enabled: Boolean,
+                        finish: () -> Unit, change: (Int) -> Unit) {
+    Text(label)
+    Slider(value.toFloat(), { change(it.roundToInt()) }, enabled = enabled,
+        onValueChangeFinished = finish, steps = if (high-low <= 20) high-low-1 else 0,
+        valueRange = low.toFloat()..high.toFloat())
 }
 
 @Composable

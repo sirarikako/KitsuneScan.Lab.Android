@@ -11,7 +11,7 @@ import java.util.concurrent.CancellationException
 enum class AiOutputMode { FULL, MASKED, HARD_ERASE, HYBRID }
 
 @ExperimentalRestorationApi
-enum class AiMaskExpansionMode { NONE, MORPHOLOGICAL }
+enum class AiMaskExpansionMode { NONE, MORPHOLOGICAL, HYSTERESIS_CONNECTED }
 
 @ExperimentalRestorationApi
 enum class AiMaskExpansionTarget { REPLACEMENT_ONLY, HARD_ERASE_ONLY, BOTH }
@@ -26,6 +26,37 @@ data class QualityInferenceOptions(
     val color: ColorPreeraseOptions = ColorPreeraseOptions()
 )
 
+@ExperimentalRestorationApi
+data class ResidualCleanupOptions(
+    val enabled: Boolean = false,
+    val minCandidateScore: Float = 0.15f,
+    val maxNeighborDistance: Int = 2,
+    val maxComponentArea: Int = 400,
+    val minScorePixelRatio: Float = 0.35f
+) {
+    init {
+        require(minCandidateScore.isFinite() && minCandidateScore in 0f..1f)
+        require(maxNeighborDistance in 1..8)
+        require(maxComponentArea in 1..5000)
+        require(minScorePixelRatio.isFinite() && minScorePixelRatio in 0f..1f)
+    }
+}
+
+@ExperimentalRestorationApi
+data class NoiseCleanupOptions(
+    val enabled: Boolean = false,
+    val maxNoiseArea: Int = 16,
+    val minScoreEvidence: Float = 0.15f,
+    val requireNearAiErased: Boolean = true,
+    val maxNeighborDistance: Int = 4
+) {
+    init {
+        require(maxNoiseArea in 1..200)
+        require(minScoreEvidence.isFinite() && minScoreEvidence in 0f..1f)
+        require(maxNeighborDistance in 1..12)
+    }
+}
+
 /** Score is an uncalibrated model score, not a probability. */
 @ExperimentalRestorationApi
 data class QualityComposition(
@@ -34,26 +65,45 @@ data class QualityComposition(
     val hardEraseThreshold: Float = 0.8f,
     val expansionMode: AiMaskExpansionMode = AiMaskExpansionMode.NONE,
     val dilationRadius: Int = 0,
-    val expansionTarget: AiMaskExpansionTarget = AiMaskExpansionTarget.REPLACEMENT_ONLY
+    val expansionTarget: AiMaskExpansionTarget = AiMaskExpansionTarget.REPLACEMENT_ONLY,
+    val connectedSeedThreshold: Float = 0.8f,
+    val connectedCandidateThreshold: Float = 0.1f,
+    val connectedMaxDistance: Int = 4,
+    val connectedRestrictNearOriginalInk: Boolean = true,
+    val residualCleanup: ResidualCleanupOptions = ResidualCleanupOptions(),
+    val noiseCleanup: NoiseCleanupOptions = NoiseCleanupOptions()
 ) {
     init {
         require(handwritingThreshold.isFinite() && handwritingThreshold in 0f..1f)
         require(hardEraseThreshold.isFinite() && hardEraseThreshold in 0f..1f)
         require(mode != AiOutputMode.HYBRID || handwritingThreshold <= hardEraseThreshold)
         require(dilationRadius in 0..8)
+        require(connectedSeedThreshold.isFinite() && connectedSeedThreshold in 0f..1f)
+        require(connectedCandidateThreshold.isFinite() && connectedCandidateThreshold in 0f..1f)
+        require(expansionMode != AiMaskExpansionMode.HYSTERESIS_CONNECTED || connectedCandidateThreshold <= connectedSeedThreshold)
+        require(connectedMaxDistance in 1..12)
     }
-    internal fun requiresArtifacts(): Boolean = mode != AiOutputMode.FULL
+    internal fun requiresArtifacts(): Boolean = mode != AiOutputMode.FULL || residualCleanup.enabled || noiseCleanup.enabled
     fun applicableMasks(): List<QualityImage> = buildList {
         if (mode == AiOutputMode.MASKED || mode == AiOutputMode.HYBRID) add(QualityImage.REPLACEMENT_MASK)
         if (mode == AiOutputMode.HARD_ERASE || mode == AiOutputMode.HYBRID) add(QualityImage.HARD_ERASE_MASK)
-        if (hasSpatialPostprocessing) add(QualityImage.EXPANDED_MASK)
+        if (hasMaskExpansion) add(QualityImage.EXPANDED_MASK)
+        if (residualCleanup.enabled) add(QualityImage.RESIDUAL_CLEANUP_MASK)
+        if (noiseCleanup.enabled) add(QualityImage.NOISE_CLEANUP_MASK)
         add(QualityImage.ACTUAL_ERASED_MASK)
         add(QualityImage.ADDED_INK_MASK)
     }
-    val hasSpatialPostprocessing: Boolean get() =
-        mode != AiOutputMode.FULL && expansionMode == AiMaskExpansionMode.MORPHOLOGICAL && dilationRadius > 0
+    val hasMaskExpansion: Boolean get() = mode != AiOutputMode.FULL && when (expansionMode) {
+        AiMaskExpansionMode.NONE -> false
+        AiMaskExpansionMode.MORPHOLOGICAL -> dilationRadius > 0
+        AiMaskExpansionMode.HYSTERESIS_CONNECTED -> true
+    }
+    val hasSpatialPostprocessing: Boolean get() = hasMaskExpansion || residualCleanup.enabled || noiseCleanup.enabled
 
-    val effectiveDilationRadius: Int get() = if (hasSpatialPostprocessing) dilationRadius else 0
+    val effectiveDilationRadius: Int get() =
+        if (hasMaskExpansion && expansionMode == AiMaskExpansionMode.MORPHOLOGICAL) dilationRadius else 0
+    val effectiveConnectedMaxDistance: Int get() =
+        if (hasMaskExpansion && expansionMode == AiMaskExpansionMode.HYSTERESIS_CONNECTED) connectedMaxDistance else 0
 }
 
 @ExperimentalRestorationApi
@@ -64,7 +114,8 @@ object QualityDiagnosticsContract {
 @ExperimentalRestorationApi
 enum class QualityImage {
     MODEL_INPUT, AI_RAW, SCORE, THRESHOLD_MASK, COMPOSED,
-    REPLACEMENT_MASK, HARD_ERASE_MASK, EXPANDED_MASK, ACTUAL_ERASED_MASK, ADDED_INK_MASK, EFFECTIVE_MASK
+    REPLACEMENT_MASK, HARD_ERASE_MASK, EXPANDED_MASK, ACTUAL_ERASED_MASK, ADDED_INK_MASK, EFFECTIVE_MASK,
+    RESIDUAL_CLEANUP_MASK, NOISE_CLEANUP_MASK
 }
 
 @ExperimentalRestorationApi
@@ -76,7 +127,10 @@ data class QualityStatistics(
     val maskPixels: Map<QualityImage, Long>,
     val expansionMs: Long,
     val statisticsMs: Long,
-    val compositionMs: Long
+    val compositionMs: Long,
+    val residualCleanupMs: Long = 0,
+    val noiseCleanupMs: Long = 0,
+    val cleanupNeighborhoodMs: Long = 0
 )
 
 @ExperimentalRestorationApi

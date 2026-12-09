@@ -15,11 +15,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeTrue
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kitsunescan.restoration.Backend
+import com.kitsunescan.restoration.ResidualCleanupOptions
+import com.kitsunescan.restoration.NoiseCleanupOptions
+import com.kitsunescan.restoration.ExperimentalRestorationApi
 import java.io.File
 import java.util.zip.ZipFile
 import org.junit.Test
 import org.junit.runner.RunWith
 
+@OptIn(ExperimentalRestorationApi::class)
 @RunWith(AndroidJUnit4::class)
 class LabWorkspaceRecreationTest {
     @Test
@@ -229,7 +233,34 @@ class LabWorkspaceRecreationTest {
                         assertEquals(0.0, metadata.getDouble("ai_mask_dilation_approx_input_px"), 0.0)
                         assertEquals(0.0, metadata.getDouble("ai_mask_dilation_approx_input_px_y"), 0.0)
                         assertEquals(192, metadata.getInt("ink_luma_threshold"))
+                        assertTrue(archive.getEntry("residual_cleanup_mask.png") == null)
+                        assertTrue(archive.getEntry("noise_cleanup_mask.png") == null)
                     }
+                    scenario.onActivity { a ->
+                        a.lab.changeP2 { it.copy(residualCleanup = it.residualCleanup.copy(enabled = true),
+                            noiseCleanup = it.noiseCleanup.copy(enabled = true)) }
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        assertTrue(a.lab.status, a.lab.canExport)
+                        a.lab.selectComparison(LabComparison.INPUT_NOISE.ordinal)
+                        assertTrue(a.lab.pair.second != null)
+                        a.lab.saveZip(Uri.fromFile(zip))
+                    }
+                    awaitIdle(scenario)
+                    ZipFile(zip).use { archive ->
+                        assertTrue(archive.getEntry("residual_cleanup_mask.png") != null)
+                        assertTrue(archive.getEntry("noise_cleanup_mask.png") != null)
+                        val metadata = org.json.JSONObject(archive.getInputStream(archive.getEntry("metadata.json")).bufferedReader().use { it.readText() })
+                        assertEquals("p2-v1", metadata.getString("postprocess_algorithm_version"))
+                        assertTrue(metadata.has("residual_cleanup_erased_ink_pixels"))
+                        assertTrue(metadata.has("noise_cleanup_erased_ink_pixels"))
+                    }
+                    scenario.onActivity { a ->
+                        a.lab.selectComparison(LabComparison.INPUT_COMPOSED.ordinal)
+                        a.lab.changeP2 { it.copy(residualCleanup = ResidualCleanupOptions(), noiseCleanup = NoiseCleanupOptions()) }
+                    }
+                    awaitIdle(scenario)
                     scenario.onActivity { a ->
                         a.lab.navigate(2)
                         a.lab.clearResult(false)

@@ -89,11 +89,33 @@ class DiagnosticExport(
         put("ai_mask_dilation_approx_input_px", effectiveRadius.toDouble() * cfg.inputWidth / cfg.inferenceWidth)
         put("ai_mask_dilation_approx_input_px_y", effectiveRadius.toDouble() * cfg.inputHeight / cfg.inferenceHeight)
         put("ai_mask_expansion_target", composition.expansionTarget.name)
-        put("postprocess_algorithm_version", "p1-v2")
+        put("connected_seed_threshold", composition.connectedSeedThreshold.toDouble())
+        put("connected_candidate_threshold", composition.connectedCandidateThreshold.toDouble())
+        put("connected_max_distance", composition.connectedMaxDistance)
+        val connectedDistance = composition.effectiveConnectedMaxDistance
+        put("connected_effective_max_distance", connectedDistance)
+        put("connected_approx_input_px", connectedDistance.toDouble() * cfg.inputWidth / cfg.inferenceWidth)
+        put("connected_approx_input_px_y", connectedDistance.toDouble() * cfg.inputHeight / cfg.inferenceHeight)
+        put("connected_restrict_near_original_ink", composition.connectedRestrictNearOriginalInk)
+        val residual = composition.residualCleanup
+        put("residual_cleanup", JSONObject().put("enabled", residual.enabled)
+            .put("min_candidate_score", residual.minCandidateScore.toDouble())
+            .put("max_neighbor_distance", residual.maxNeighborDistance)
+            .put("max_component_area", residual.maxComponentArea)
+            .put("min_score_pixel_ratio", residual.minScorePixelRatio.toDouble()))
+        val noise = composition.noiseCleanup
+        put("noise_cleanup", JSONObject().put("enabled", noise.enabled)
+            .put("max_noise_area", noise.maxNoiseArea)
+            .put("min_score_evidence", noise.minScoreEvidence.toDouble())
+            .put("require_near_ai_erased", noise.requireNearAiErased)
+            .put("max_neighbor_distance", noise.maxNeighborDistance))
+        put("postprocess_algorithm_version", if (connectedDistance > 0 || residual.enabled || noise.enabled) "p2-v1" else "p1-v2")
         put("ink_luma_threshold", QualityDiagnosticsContract.INK_LUMA_THRESHOLD)
         put("active_postprocess_stages", org.json.JSONArray(buildList {
             add(composition.mode.name)
-            if (composition.hasSpatialPostprocessing) add("MORPHOLOGICAL")
+            if (composition.hasMaskExpansion) add(composition.expansionMode.name)
+            if (composition.residualCleanup.enabled) add("RESIDUAL_CLEANUP")
+            if (composition.noiseCleanup.enabled) add("NOISE_CLEANUP")
         }))
         put("recomposed_without_inference", recompositionMs != null)
         put("recomposition_ms", recompositionMs ?: JSONObject.NULL)
@@ -164,7 +186,9 @@ class DiagnosticExport(
                     QualityImage.HARD_ERASE_MASK to "ai_hard_erase_mask.png",
                     QualityImage.EXPANDED_MASK to "ai_expanded_mask.png",
                     QualityImage.ACTUAL_ERASED_MASK to "actual_erased_mask.png",
-                    QualityImage.ADDED_INK_MASK to "added_ink_mask.png"
+                    QualityImage.ADDED_INK_MASK to "added_ink_mask.png",
+                    QualityImage.RESIDUAL_CLEANUP_MASK to "residual_cleanup_mask.png",
+                    QualityImage.NOISE_CLEANUP_MASK to "noise_cleanup_mask.png"
                 )
                 val kinds = listOf(QualityImage.THRESHOLD_MASK, QualityImage.COMPOSED) + composition.applicableMasks()
                 val stats = checkNotNull(cache.renderBatch(composition, kinds, includeStatistics = true) { kind, bitmap ->
@@ -186,7 +210,19 @@ class DiagnosticExport(
         j.put("remaining_black_pixels", s.remainingBlackPixels)
         j.put("actual_erased_black_pixels", s.actualErasedBlackPixels)
         j.put("added_ink_pixels", s.addedInkPixels)
-        j.put("postprocess_stage_ms", JSONObject().put("threshold_and_expansion", s.expansionMs).put("composition", s.compositionMs).put("statistics", s.statisticsMs))
+        val stageTimes = JSONObject().put("threshold_and_expansion", s.expansionMs).put("composition", s.compositionMs).put("statistics", s.statisticsMs)
+        if (composition.residualCleanup.enabled || composition.noiseCleanup.enabled) stageTimes.put("ai_erased_neighborhood", s.cleanupNeighborhoodMs)
+        s.maskPixels[QualityImage.RESIDUAL_CLEANUP_MASK]?.let {
+            stageTimes.put("residual_cleanup", s.residualCleanupMs)
+            j.put("residual_cleanup_erased_ink_pixels", it)
+            j.put("residual_cleanup_mask_semantics", "ink_whitened_by_residual_stage_before_noise")
+        }
+        s.maskPixels[QualityImage.NOISE_CLEANUP_MASK]?.let {
+            stageTimes.put("noise_cleanup", s.noiseCleanupMs)
+            j.put("noise_cleanup_erased_ink_pixels", it)
+            j.put("noise_cleanup_mask_semantics", "ink_whitened_by_noise_stage_after_residual")
+        }
+        j.put("postprocess_stage_ms", stageTimes)
         j.put("mask_coverage", JSONObject().apply { s.maskPixels.forEach { (kind, count) ->
             put(kind.name, count.toDouble() / area)
         } })

@@ -33,7 +33,9 @@ internal enum class LabComparison(val label: String) {
     BASE_FINAL("基础原图 / 最终输出"),
     THRESHOLD_EXPANDED("原始阈值掩膜 / 处理后掩膜"),
     SCORE_HARD("手写分数 / 强制擦白掩膜"),
-    INPUT_ERASED("二值模型输入 / 实际擦除掩膜");
+    INPUT_ERASED("二值模型输入 / 实际擦除掩膜"),
+    INPUT_RESIDUAL("二值模型输入 / 残留笔画清理掩膜"),
+    INPUT_NOISE("二值模型输入 / 小噪点清理掩膜");
 
     fun dragPreviewKinds(): List<QualityImage> = when (this) {
         INPUT_COMPOSED, RAW_COMPOSED -> listOf(QualityImage.COMPOSED)
@@ -41,7 +43,7 @@ internal enum class LabComparison(val label: String) {
         THRESHOLD_EXPANDED -> listOf(QualityImage.THRESHOLD_MASK, QualityImage.EFFECTIVE_MASK)
         SCORE_HARD -> listOf(QualityImage.HARD_ERASE_MASK)
         INPUT_ERASED -> listOf(QualityImage.ACTUAL_ERASED_MASK)
-        INPUT_RAW, ORIGINAL_COLOR, COLOR_MASK, BASE_FINAL -> emptyList()
+        INPUT_RAW, ORIGINAL_COLOR, COLOR_MASK, BASE_FINAL, INPUT_RESIDUAL, INPUT_NOISE -> emptyList()
     }
 }
 
@@ -166,13 +168,22 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     val modeIndex get() = selectedPolicy.mode.ordinal
     val thresholdStep get() = (selectedPolicy.handwritingThreshold * 20).roundToInt()
     val hardEraseStep get() = (selectedPolicy.hardEraseThreshold * 20).roundToInt()
-    val radiusInputScale get() = output?.effectiveConfig?.let {
-        selectedPolicy.dilationRadius.toDouble() * it.inputWidth / it.inferenceWidth
+    fun inputDistance(pixels: Int): Double? = output?.effectiveConfig?.let {
+        pixels.toDouble() * it.inputWidth / it.inferenceWidth
     }
+    fun inputArea(pixels: Int): Double? = output?.effectiveConfig?.let {
+        pixels.toDouble() * it.inputWidth / it.inferenceWidth * it.inputHeight / it.inferenceHeight
+    }
+    val radiusInputScale get() = inputDistance(selectedPolicy.dilationRadius)
     val compositionSummary get() = selectedPolicy.let {
         "${it.mode.name} / ${it.handwritingThreshold}" +
             (if (it.mode == AiOutputMode.HYBRID) " / 擦白 ${it.hardEraseThreshold}" else "") +
-            (if (it.hasSpatialPostprocessing) " / 扩张 ${it.dilationRadius}px" else " / 无扩张")
+            (if (it.hasMaskExpansion) {
+                if (it.expansionMode == AiMaskExpansionMode.HYSTERESIS_CONNECTED) " / 连通 ${it.connectedMaxDistance}px"
+                else " / 椭圆 ${it.dilationRadius}px"
+            } else " / 无扩张") +
+            (if (it.residualCleanup.enabled) " / 残留清理" else "") +
+            (if (it.noiseCleanup.enabled) " / 小噪点清理" else "")
     }
     var compareIndex by mutableStateOf(savedOptions.comparison())
         private set
@@ -254,6 +265,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         when (it) {
             LabComparison.THRESHOLD_EXPANDED -> selectedPolicy.mode != AiOutputMode.FULL
             LabComparison.SCORE_HARD -> selectedPolicy.mode in listOf(AiOutputMode.HARD_ERASE, AiOutputMode.HYBRID)
+            LabComparison.INPUT_RESIDUAL -> selectedPolicy.residualCleanup.enabled
+            LabComparison.INPUT_NOISE -> selectedPolicy.noiseCleanup.enabled
             else -> true
         }
     }
@@ -273,6 +286,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             7 -> (transientPreview?.get(QualityImage.THRESHOLD_MASK) ?: maskPreview) to (transientPreview?.get(QualityImage.EFFECTIVE_MASK) ?: postPreviews[QualityImage.EFFECTIVE_MASK])
             8 -> images["score"] to (transientPreview?.get(QualityImage.HARD_ERASE_MASK) ?: postPreviews[QualityImage.HARD_ERASE_MASK])
             9 -> images["input"] to (transientPreview?.get(QualityImage.ACTUAL_ERASED_MASK) ?: postPreviews[QualityImage.ACTUAL_ERASED_MASK])
+            10 -> images["input"] to postPreviews[QualityImage.RESIDUAL_CLEANUP_MASK]
+            11 -> images["input"] to postPreviews[QualityImage.NOISE_CLEANUP_MASK]
             else -> images["input"] to (transientPreview?.get(QualityImage.COMPOSED) ?: composedPreview)
         }
     }
@@ -351,13 +366,21 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         dragPolicy(selectedPolicy.copy(hardEraseThreshold = threshold, handwritingThreshold = minOf(selectedPolicy.handwritingThreshold, threshold)))
     }
     fun changeExpansion(mode: AiMaskExpansionMode) {
-        if (canAdjust && !draggingThreshold) updatePolicy(selectedPolicy.copy(expansionMode = mode))
+        if (canAdjust && !draggingThreshold) updatePolicy(selectedPolicy.copy(expansionMode = mode,
+            connectedSeedThreshold = if (mode == AiMaskExpansionMode.HYSTERESIS_CONNECTED)
+                maxOf(selectedPolicy.connectedSeedThreshold, selectedPolicy.connectedCandidateThreshold)
+            else selectedPolicy.connectedSeedThreshold))
     }
     fun changeExpansionTarget(target: AiMaskExpansionTarget) {
         if (canAdjust && !draggingThreshold) updatePolicy(selectedPolicy.copy(expansionTarget = target))
     }
     fun changeRadius(radius: Int) {
         if (canAdjust) dragPolicy(selectedPolicy.copy(dilationRadius = radius.coerceIn(0, 8)), exactOnly = true)
+    }
+    fun changeP2(drag: Boolean = false, change: (QualityComposition) -> QualityComposition) {
+        if (!canAdjust || (!drag && draggingThreshold)) return
+        val next = change(selectedPolicy)
+        if (drag) dragPolicy(next, exactOnly = true) else updatePolicy(next)
     }
     private fun updatePolicy(policy: QualityComposition) {
         if (selectedPolicy == policy) return
@@ -556,6 +579,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         if (policy.mode != AiOutputMode.FULL) add(QualityImage.EFFECTIVE_MASK)
         if (policy.mode == AiOutputMode.HARD_ERASE || policy.mode == AiOutputMode.HYBRID) add(QualityImage.HARD_ERASE_MASK)
         add(QualityImage.ACTUAL_ERASED_MASK)
+        if (policy.residualCleanup.enabled) add(QualityImage.RESIDUAL_CLEANUP_MASK)
+        if (policy.noiseCleanup.enabled) add(QualityImage.NOISE_CLEANUP_MASK)
     }
 
     private fun makePreview(cache: RecomposableRestoration, policy: QualityComposition,
@@ -641,7 +666,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 val images = previews.getValue(QualityImage.COMPOSED) to previews.getValue(QualityImage.THRESHOLD_MASK)
                 val finalImage = displayPreview(out.bitmap)
                 finalPreview = finalImage
-                val report = out.execution.diagnosticSummary + "\n重新合成 ${policy.mode.name} / ${policy.handwritingThreshold} / 擦白 ${policy.hardEraseThreshold} / ${policy.expansionMode.name} ${policy.dilationRadius}px ${policy.expansionTarget.name} · ${recomposed.recompositionMs}ms · 无模型执行"
+                val report = out.execution.diagnosticSummary + "\n重新合成 ${policy.mode.name} / ${policy.handwritingThreshold} / 擦白 ${policy.hardEraseThreshold} / ${policy.expansionMode.name} ${policy.effectiveDilationRadius}px ${policy.expansionTarget.name} · ${recomposed.recompositionMs}ms · 无模型执行" +
+                    "\n连通：seed=${policy.connectedSeedThreshold}, candidate=${policy.connectedCandidateThreshold}, maxDistance=${policy.effectiveConnectedMaxDistance}px, nearInk=${policy.connectedRestrictNearOriginalInk}" +
+                    "\n残留：${policy.residualCleanup}；噪点：${policy.noiseCleanup}"
                 val export = DiagnosticExport(out, checkNotNull(diagnostics), checkNotNull(runParameters), report,
                     currentBaseBitmap?.takeIf { out.effectiveConfig.profile.scale > 1.0 }, cache, policy, recomposed.recompositionMs)
                 runOnUiThread {

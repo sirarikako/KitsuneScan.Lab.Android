@@ -249,7 +249,15 @@ class RestorationContractTest {
             QualityComposition(AiOutputMode.HARD_ERASE, 0.35f),
             QualityComposition(AiOutputMode.HYBRID, 0.35f, 0.75f),
             QualityComposition(AiOutputMode.HARD_ERASE, 0.35f, expansionMode = AiMaskExpansionMode.MORPHOLOGICAL, dilationRadius = 2),
-            QualityComposition(AiOutputMode.HYBRID, 0.35f, 0.75f, AiMaskExpansionMode.MORPHOLOGICAL, 2, AiMaskExpansionTarget.BOTH)
+            QualityComposition(AiOutputMode.HYBRID, 0.35f, 0.75f, AiMaskExpansionMode.MORPHOLOGICAL, 2, AiMaskExpansionTarget.BOTH),
+            QualityComposition(AiOutputMode.HYBRID, 0.35f, 0.75f,
+                AiMaskExpansionMode.HYSTERESIS_CONNECTED, expansionTarget = AiMaskExpansionTarget.BOTH,
+                connectedSeedThreshold = 0.6f, connectedCandidateThreshold = 0.2f,
+                connectedMaxDistance = 3, connectedRestrictNearOriginalInk = false,
+                residualCleanup = ResidualCleanupOptions(true, 0.2f, 3, 90, 0.4f),
+                noiseCleanup = NoiseCleanupOptions(true, 12, 0.2f, true, 5)),
+            QualityComposition(noiseCleanup = NoiseCleanupOptions(enabled = true, requireNearAiErased = false)),
+            QualityComposition(residualCleanup = ResidualCleanupOptions(enabled = true))
         )
         try {
             AndroidRestorationEngine().use { engine ->

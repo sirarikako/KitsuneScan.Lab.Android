@@ -141,3 +141,41 @@ HYBRID 无扩张时，基础修复掩膜为低阈值至高阈值（不含高阈�
 | P1-F | HYBRID，普通椭圆扩张，分别比较三种目标 |
 
 记录原图、二值输入、分数、实际擦除掩膜、结果、重合成耗时及 PSS；重点观察印刷内容误擦、交叠处与数学符号。S25 实机、真实画质、12MP 连续内存峰值均待实际验证。不得据此声称改善或冻结引擎。
+
+
+## P2：连通扩张、残留笔画与小噪点清理（未冻结）
+
+新增实验合成参数均只重新合成；不调用 ORT、不新建 Session、不再次彩笔预处理。P2 默认关闭；FULL 忽略扩张，但显式启用任一清理时捕获 artifacts，允许在原 AI 图上执行该阶段。所有默认关闭时保持 P1 像素结果与无空间处理的快路径。
+
+| 参数 | 默认 / 合法范围 |
+|---|---|
+| expansionMode | NONE；可选 MORPHOLOGICAL 或 HYSTERESIS_CONNECTED（互斥） |
+| connectedSeedThreshold | 0.8 / 有限 0..1 |
+| connectedCandidateThreshold | 0.1 / 有限 0..1，连通模式下 ≤ seed |
+| connectedMaxDistance | 4 / 1..12 推理像素 |
+| connectedRestrictNearOriginalInk | true；候选自身或 8 邻域含原始黑像素 |
+| residualCleanup.enabled | false |
+| residualCleanup.minCandidateScore | 0.15 / 有限 0..1 |
+| residualCleanup.maxNeighborDistance | 2 / 1..8 推理像素 |
+| residualCleanup.maxComponentArea | 400 / 1..5000 推理像素² |
+| residualCleanup.minScorePixelRatio | 0.35 / 有限 0..1 |
+| noiseCleanup.enabled | false |
+| noiseCleanup.maxNoiseArea | 16 / 1..200 推理像素² |
+| noiseCleanup.minScoreEvidence | 0.15 / 有限 0..1，域内平均分数 |
+| noiseCleanup.requireNearAiErased | true |
+| noiseCleanup.maxNeighborDistance | 4 / 1..12 推理像素 |
+
+流程：基础阈值掩膜 → 互斥的掩膜扩张 → 基础合成 → 残留清理 → 小噪点清理 → 最终统计 → ContentProtection（NONE）→ OutputGrid。连通扩张以目标基础掩膜与种子阈值交集为种子，HYBRID 修复目标包含高分擦白种子，强制擦白优先；保留未成为种子的基础掩膜，但不把它们当成额外的零距离种子。8 邻域 BFS 按层推进，最多指定步数，不能越过不合格候选；无种子时保持基础掩膜。每层用 ByteArray 编码距离与基础标志，不分配全图 IntArray 队列。种子扫描同步记录初始活跃包围盒，后续每层仅扫描上一层前沿的包围盒，并在发现下一层像素时更新其四条边界；不增加数组、队列或全图扫描次数。包围盒内仍严格按当前层距离判断，结果与完整网格 BFS 一致。清理共同使用从原始二值黑、原 AI 输出 luma≥192 的种子生成的有限邻域距离+1；清理本身不产生新种子。残留清理要求面积、邻域、分数证据比例同时满足；噪点清理在残留阶段后按面积、平均分数及可选邻域约束判断。8 连通域使用 parent-direction 字节实现无栈遍历，仅保留不超过面积上限的待擦除索引，大连通域完整遍历后保留。两个阶段共用单字节清理标志；各自临时访问数组作用域独立。分数与距离只是启发式，不是印刷体保护或手写概率。
+
+距离约输入像素 = 推理距离 / 实际轴倍率；面积约输入像素² = 推理面积 / (scaleX * scaleY)，等比时约除以倍率平方。Lab 滑条拖动期间有任何生效空间阶段时不执行近似算法，提交后精确计算；同一次空间评估提供所有预览与统计。ZIP 保留 P1 输出，按开关增加 residual_cleanup_mask.png、noise_cleanup_mask.png（白色为各阶段擦白的墨迹像素，两个清理阶段互斥；不等同于原黑像素数，可能包含 AI 新增墨迹）。metadata 增加 connected_*、residual_cleanup、noise_cleanup、active_postprocess_stages 与 postprocess_stage_ms 中邻域/阶段计时、residual_cleanup_erased_ink_pixels、noise_cleanup_erased_ink_pixels；实际擦除掩膜及墨迹守恒针对最终合成。连通扩张生效时 connected_effective_max_distance 非零，P1 的 effective dilation radius 保持 0；P2 生效时算法版本 p2-v1，否则 p1-v2。原持久化 JSON 缺字段时全部采用默认值。
+
+### P2 真机对照组（同一图片、模型、推理配置，固定 P1 基线）
+
+| 组 | 对照内容 |
+|---|---|
+| P2-G | 仅连通扩张；分别扫种子/候选阈值、步数与原墨邻域限制，对照 P1-F |
+| P2-H | 仅残留笔画清理；扫邻域、面积和比例阈值 |
+| P2-I | 仅小噪点清理；扫面积、均值与邻域约束 |
+| P2-J | 组合连通扩张、残留和小噪点清理；含 FULL + 独立清理对照 |
+
+重点观察数学公式、小数点、日文浊点/半浊点、中文标点、表格线、几何顶点与印刷断笔；记录各阶段掩膜和耗时、12MP 峰值 PSS、重复调参及取消。以上默认参数未被真机验证为最佳；S25 实测和真实画质验收待执行。
