@@ -73,6 +73,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     private val packageManager get() = app.packageManager
     private val packageName get() = app.packageName
     private val preferences = app.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+    private val savedOptions = LabPreferences(preferences)
+    private val modelDir get() = File(app.filesDir, "models")
+    private fun storedModel(hash: String, tile: Int) = File(modelDir, "strnet2-$hash-$tile.onnx")
     private var model: File? = null
     var modelHash by mutableStateOf("")
         private set
@@ -131,11 +134,11 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         private set
     var benchmarkRequested by mutableStateOf(0)
         private set
-    var modeIndex by mutableStateOf(0)
+    var modeIndex by mutableStateOf(savedOptions.mode())
         private set
-    var thresholdStep by mutableStateOf(10)
+    var thresholdStep by mutableStateOf(savedOptions.threshold())
         private set
-    var compareIndex by mutableStateOf(0)
+    var compareIndex by mutableStateOf(savedOptions.comparison())
         private set
     var zoom by mutableStateOf(1f)
         private set
@@ -153,15 +156,49 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         environment = "QNN 库: GPU=${File(libs, "libQnnGpu.so").isFile} / HTP=${File(libs, "libQnnHtp.so").isFile}\n" +
             "ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}" +
             (dsp?.let { "\nDSP 路径设置失败: ${it.message}" } ?: "")
-        val existing = File(cacheDir, "strnet2.onnx")
+        config = savedOptions.load(backends)
+        val missing = savedOptions.missingBackend(backends)
         val previousHash = preferences.getString("modelHash", null)
-        if (existing.isFile && previousHash != null) {
-            model = existing
-            modelHash = previousHash
-            val previousTile = preferences.getInt("modelTile", 512)
-            loadedModelTile = if (previousTile == 256) 256 else 512
-            config = config.copy(importTile = checkNotNull(loadedModelTile))
-            status = "已恢复上次模型 SHA256: $previousHash"
+        val previousTile = preferences.getInt("modelTile", 512)
+        val note = missing?.let { "上次后端 $it 当前不可用，请确认当前后端；" }.orEmpty()
+        if (previousHash != null && previousHash.matches(Regex("[0-9a-f]{64}")) && previousTile in listOf(256, 512)) {
+            status = note + "恢复上次模型…"
+            controls(true, false)
+            executor.execute {
+                val recovered = runCatching {
+                    check(modelDir.isDirectory || modelDir.mkdirs())
+                    val target = storedModel(previousHash, previousTile)
+                    val legacy = File(cacheDir, "strnet2.onnx")
+                    if (!target.isFile) {
+                        check(legacy.isFile) { "原缓存已不存在，请重新导入" }
+                        val staging = File.createTempFile("migrate-", ".onnx", modelDir)
+                        try {
+                            legacy.copyTo(staging, overwrite = true)
+                            val pkg = ModelPackage("lab-imported", "1", previousHash, staging, previousTile)
+                            require(restorationEngine.validateModel(pkg) is ModelValidationResult.Valid) { "旧模型校验失败" }
+                            java.nio.file.Files.move(staging.toPath(), target.toPath(),
+                                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                            legacy.delete()
+                        } finally { staging.delete() }
+                    }
+                    ModelPackage("lab-imported", "1", previousHash, target, previousTile).verify()
+                    target
+                }
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    recovered.onSuccess { file ->
+                        model = file; modelHash = previousHash; loadedModelTile = previousTile
+                        if (!preferences.contains("labConfigV1")) config = config.copy(importTile = previousTile)
+                    }
+                    status = note + recovered.fold({ "已恢复上次模型 SHA256: $previousHash" },
+                        { "模型恢复失败，请重新导入（${it.javaClass.simpleName}）" })
+                    controls(false)
+                    restoreLastImage()
+                }
+            }
+        } else {
+            if (note.isNotBlank()) status = note
+            restoreLastImage()
         }
     }
 
@@ -190,10 +227,25 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    fun updateConfig(change: (LabConfig) -> LabConfig) { if (editable) config = change(config) }
+    fun updateConfig(change: (LabConfig) -> LabConfig) {
+        if (editable) {
+            config = change(config)
+            savedOptions.save(config, backends)
+        }
+    }
+    fun resetOptions() {
+        if (!editable) return
+        config = LabConfig().copy(importTile = loadedModelTile ?: 512)
+        modeIndex = 0; thresholdStep = 10; compareIndex = 0
+        savedOptions.save(config, backends)
+        savedOptions.saveComposition(modeIndex, thresholdStep)
+        savedOptions.saveComparison(compareIndex)
+        resetZoom()
+        status = "已恢复默认实验参数；模型和图片保留"
+    }
     fun navigate(target: Int) { finishThreshold(); page = target; fullscreen = false }
     fun showFullscreen(value: Boolean) { fullscreen = value && hasResult }
-    fun selectComparison(index: Int) { compareIndex = index; resetZoom() }
+    fun selectComparison(index: Int) { compareIndex = index; savedOptions.saveComparison(index); resetZoom() }
     fun resetZoom() { zoom = 1f; centerX = 0.5f; centerY = 0.5f }
     fun updateViewport(newZoom: Float, x: Float, y: Float) {
         zoom = newZoom.coerceIn(1f, 8f)
@@ -201,12 +253,13 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         centerY = if (zoom == 1f) 0.5f else y.coerceIn(0f, 1f)
     }
     fun cancel() { if (cancellable) cancelled.set(true) }
-    fun clearResult() {
+    fun clearResult() = clearResult(true)
+    fun clearResult(returnToProcess: Boolean) {
         if (!available) return
         clearRunArtifacts()
         status = "结果已清理；可修改推理参数"
         controls(false)
-        page = 0
+        if (returnToProcess) page = 0
     }
     fun changeMode(index: Int) {
         if (!canAdjust || draggingThreshold) return
@@ -261,7 +314,6 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         previewGeneration.incrementAndGet()
         draggingThreshold = false
         resetZoom()
-        compareIndex = 0
         fullscreen = false
         val initialBitmap = retained?.initialOutput?.bitmap
         retained?.close()
@@ -287,11 +339,19 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         if (prevBase != null && !prevBase.isRecycled) prevBase.recycle()
     }
 
-    fun selectImage(uri: Uri) {
+    private fun restoreLastImage() {
+        val last = preferences.getString("lastImageUri", null) ?: return
+        selectImage(Uri.parse(last), restoring = true)
+    }
+
+    fun selectImage(uri: Uri) = selectImage(uri, restoring = false)
+
+    private fun selectImage(uri: Uri, restoring: Boolean) {
         if (!editable) return
         clearRunArtifacts()
         image = uri
         sourceSize = null
+        val priorStatus = status
         status = "读取图片尺寸…"
         controls(true, false)
         executor.execute {
@@ -304,10 +364,26 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 tiny.recycle()
                 checkNotNull(size)
             }
+            val previous = preferences.getString("lastImageUri", null)
+            val persist = measured.isSuccess && uri.scheme == "content" && runCatching {
+                contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                true
+            }.getOrDefault(false)
+            if (persist) preferences.edit().putString("lastImageUri", uri.toString()).apply()
+            else preferences.edit().remove("lastImageUri").apply()
+            if (previous != null && (!persist || previous != uri.toString())) {
+                runCatching { contentResolver.releasePersistableUriPermission(Uri.parse(previous),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
             runOnUiThread {
                 if (destroyed) return@runOnUiThread
                 sourceSize = measured.getOrNull()
-                status = measured.fold({ "图片已选择" }, { "读取图片尺寸失败：${it.message}" })
+                if (measured.isFailure) image = null
+                status = measured.fold({
+                    (if (restoring) "已恢复上次图片" else "图片已选择") +
+                        if (persist) "" else "（未取得长期访问权限，下次需重新选择）"
+                }, { if (restoring) "上次图片已不可访问，请重新选择" else "读取图片尺寸失败：${it.javaClass.simpleName}" })
+                if (restoring) status = priorStatus + "；" + status
                 controls(false)
             }
         }
@@ -443,6 +519,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     val old = output
                     output = out
                     composition = policy
+                    savedOptions.saveComposition(policy.mode.ordinal, (policy.handwritingThreshold * 20).roundToInt())
                     composedPreview = images.first
                     maskPreview = images.second
                     diagnosticExport = export
@@ -474,32 +551,67 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         controls(true, false)
         executor.execute {
             try {
-                val file = File(cacheDir, "strnet2.onnx")
-                val staging = File.createTempFile("validate-model-", ".onnx", cacheDir)
+                check(modelDir.isDirectory || modelDir.mkdirs())
+                val oldFile = model
+                val staging = File.createTempFile("validate-model-", ".onnx", modelDir)
                 val hash = try {
                     val importedHash = checkNotNull(contentResolver.openInputStream(uri)).use {
                         ModelFiles.importModel(it, staging, block, password)
                     }
                     val validation = restorationEngine.validateModel(ModelPackage("lab-imported", "1", importedHash, staging, block))
-                    require(validation is ModelValidationResult.Valid) { "模型与所选分块不匹配或无法加载：$validation" }
+                    if (validation is ModelValidationResult.Invalid) throw InvalidImportedModel(validation.reason)
                     restorationEngine.signal(LifecycleSignal.MODEL_SWITCHED)
+                    val file = storedModel(importedHash, block)
                     java.nio.file.Files.move(staging.toPath(), file.toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                    check(preferences.edit().putString("modelHash", importedHash).putInt("modelTile", block).commit()) { "模型配置写入失败" }
+                    if (oldFile != file) oldFile?.delete()
+                    File(cacheDir, "strnet2.onnx").delete()
                     importedHash
                 } finally { staging.delete() }
                 runOnUiThread {
                     clearRunArtifacts()
-                    model = file; modelHash = hash; loadedModelTile = block
-                    preferences.edit().putString("modelHash", hash).putInt("modelTile", block).apply()
+                    model = storedModel(hash, block); modelHash = hash; loadedModelTile = block
                     status = "模型 SHA256: $hash"; controls(false)
                 }
+            } catch (e: InvalidImportedModel) {
+                val message = when (e.reason) {
+                    ModelValidationFailure.INCOMPATIBLE_CONTRACT -> "模型输入/输出张量与所选分块不匹配"
+                    ModelValidationFailure.SESSION_LOAD_FAILED -> "ONNX 文件无法加载，可能损坏或不兼容"
+                    ModelValidationFailure.SHA256_MISMATCH -> "模型 SHA256 校验失败"
+                    ModelValidationFailure.FILE_MISSING -> "模型文件不存在或不可读取"
+                }
+                runOnUiThread { status = "模型导入失败：$message；保留原模型"; controls(false) }
             } catch (e: Exception) {
-                runOnUiThread { status = "模型导入失败（请检查密码、分块或文件）: ${e.javaClass.simpleName}"; controls(false) }
+                runOnUiThread { status = "模型导入失败（请检查密码、ZIP 内容、分块或文件）: ${e.javaClass.simpleName}"; controls(false) }
             } catch (e: OutOfMemoryError) {
                 runOnUiThread { status = "模型验证内存不足；保留原模型"; controls(false) }
             } catch (e: LinkageError) {
                 runOnUiThread { status = "模型验证原生库加载失败：${e.message}"; controls(false) }
             } finally { password?.fill('\u0000') }
+        }
+    }
+
+    private class InvalidImportedModel(val reason: ModelValidationFailure) : Exception()
+
+    fun deleteModel() {
+        if (!editable || model == null) return
+        val target = model ?: return
+        controls(true, false)
+        executor.execute {
+            val deleted = runCatching {
+                restorationEngine.signal(LifecycleSignal.MODEL_SWITCHED)
+                check(preferences.edit().remove("modelHash").remove("modelTile").commit())
+                target.delete()
+                File(cacheDir, "strnet2.onnx").delete()
+            }
+            runOnUiThread {
+                if (deleted.isSuccess) {
+                    model = null; modelHash = ""; loadedModelTile = null
+                    status = "已移除模型；实验参数保留"
+                } else status = "删除模型失败"
+                controls(false)
+            }
         }
     }
 
@@ -562,7 +674,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             color = ColorPreeraseOptions(settings.colorEnabled, InkColors.entries[settings.colorIndex],
                 InkDetection.entries[settings.colorMethodIndex], settings.colorStrength, settings.colorDilation)
         )
-        val policy = QualityComposition()
+        val policy = selectedComposition()
         if (repeat > 1 && !reuse) {
             status = "连续测试请先勾选 Session 复用"; return
         }

@@ -48,10 +48,16 @@ class LabWorkspaceRecreationTest {
     fun syntheticResultAndRecompositionSurviveActivityRecreation() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
-        val installed = File(context.cacheDir, "strnet2.onnx")
+        val modelDir = File(context.filesDir, "models")
+        val legacy = File(context.cacheDir, "strnet2.onnx")
         val prefs = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
         // This is a CI fixture test, not a test that may overwrite a developer's imported model.
-        assumeTrue("A clean Lab model store is required", !installed.exists() && !prefs.contains("modelHash"))
+        assumeTrue("A clean Lab model store is required", !legacy.exists() && modelDir.listFiles().orEmpty().isEmpty() && !prefs.contains("modelHash"))
+        val previousConfig = prefs.getString("labConfigV1", null)
+        val previousMode = prefs.getInt("labMode", 0)
+        val previousThreshold = prefs.getInt("labThreshold", 10)
+        val previousComparison = prefs.getInt("labCompare", 0)
+        prefs.edit().remove("labConfigV1").remove("labMode").remove("labThreshold").remove("labCompare").commit()
         val model = File.createTempFile("workspace-fixture-", ".onnx", context.cacheDir)
         val source = File.createTempFile("workspace-fixture-", ".png", context.cacheDir)
         val png = File.createTempFile("workspace-result-", ".png", context.cacheDir)
@@ -63,10 +69,13 @@ class LabWorkspaceRecreationTest {
             inst.context.assets.open("generated/256-source.png").use { input ->
                 source.outputStream().use { input.copyTo(it) }
             }
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(model.readBytes()).joinToString("") { "%02x".format(it) }
+            val installed = File(modelDir, "strnet2-$hash-256.onnx")
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 try {
                     scenario.onActivity { a ->
                         val vm = a.lab
+                        vm.resetOptions()
                         vm.updateConfig { it.copy(importTile = 256, backendIndex = vm.backends.indexOf(Backend.CPU), threads = 2) }
                         vm.importModel(Uri.fromFile(model), null)
                     }
@@ -144,7 +153,9 @@ class LabWorkspaceRecreationTest {
                         assertTrue(archive.getEntry("ai_threshold_mask.png") != null)
                     }
                     scenario.onActivity { a ->
-                        a.lab.clearResult()
+                        a.lab.navigate(2)
+                        a.lab.clearResult(false)
+                        assertEquals(2, a.lab.page)
                         assertFalse(a.lab.hasCache)
                         assertTrue(a.lab.editable)
                     }
@@ -153,9 +164,22 @@ class LabWorkspaceRecreationTest {
                     awaitIdle(scenario)
                 }
             }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                awaitIdle(scenario)
+                scenario.onActivity { a ->
+                    assertEquals(256, a.lab.loadedModelTile)
+                    assertEquals(512, a.lab.config.importTile)
+                    assertEquals(1, a.lab.modeIndex)
+                    assertEquals(8, a.lab.thresholdStep)
+                    assertFalse(a.lab.hasCache)
+                    assertTrue(installed.isFile)
+                }
+            }
         } finally {
-            listOf(model, source, png, zip, installed).forEach { it.delete() }
-            prefs.edit().remove("modelHash").remove("modelTile").commit()
+            listOf(model, source, png, zip).forEach { it.delete() }
+            modelDir.listFiles().orEmpty().forEach { it.delete() }
+            prefs.edit().remove("modelHash").remove("modelTile").putString("labConfigV1", previousConfig)
+                .putInt("labMode", previousMode).putInt("labThreshold", previousThreshold).putInt("labCompare", previousComparison).commit()
         }
     }
 

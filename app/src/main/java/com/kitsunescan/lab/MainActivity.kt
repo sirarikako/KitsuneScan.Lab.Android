@@ -8,10 +8,12 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -49,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val factory = viewModelFactory { initializer { LabViewModel(application) } }
         lab = ViewModelProvider(this, factory)[LabViewModel::class.java]
         setContent { MaterialTheme { LabWorkspace(lab) } }
@@ -68,8 +71,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LabWorkspace(vm: LabViewModel) {
     val image = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::selectImage) }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(vm::selectImage) }
     val model = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.importModel(it, null) } }
-    var encryptedUri by remember { mutableStateOf<Uri?>(null) }
+    var encryptedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var password by remember { mutableStateOf("") }
     val encrypted = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> encryptedUri = uri; password = "" }
     val png = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri -> uri?.let(vm::savePng) }
@@ -82,6 +86,8 @@ private fun LabWorkspace(vm: LabViewModel) {
         if (vm.fullscreen) vm.showFullscreen(false) else vm.navigate(0)
     }
     Scaffold(
+        modifier = Modifier.displayCutoutPadding(),
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -102,11 +108,11 @@ private fun LabWorkspace(vm: LabViewModel) {
             }
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             if (vm.fullscreen) ResultPage(vm, save, export)
             else holder.SaveableStateProvider(vm.page) {
                 when (vm.page) {
-                    0 -> ProcessingPage(vm, { image.launch(arrayOf("image/*")) }, { model.launch(arrayOf("*/*")) }, { encrypted.launch(arrayOf("*/*")) })
+                    0 -> ProcessingPage(vm, { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, { image.launch(arrayOf("image/*")) }, { model.launch(arrayOf("*/*")) }, { encrypted.launch(arrayOf("*/*")) })
                     1 -> ResultPage(vm, save, export)
                     2 -> ExperimentPage(vm)
                     3 -> DiagnosticPage(vm, export)
@@ -134,9 +140,13 @@ private fun LabWorkspace(vm: LabViewModel) {
 }
 
 @Composable
-private fun ProcessingPage(vm: LabViewModel, openImage: () -> Unit, openModel: () -> Unit, openEncrypted: () -> Unit) {
+private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: () -> Unit, openModel: () -> Unit, openEncrypted: () -> Unit) {
     val c = vm.config
     val enabled = vm.editable
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var confirmReset by rememberSaveable { mutableStateOf(false) }
+    if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("删除已导入模型？") }, text = { Text("仅删除模型，实验配置和图片保留。") }, confirmButton = { TextButton(onClick = { confirmDelete = false; vm.deleteModel() }) { Text("删除") } }, dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } })
+    if (confirmReset) AlertDialog(onDismissRequest = { confirmReset = false }, title = { Text("恢复默认实验参数？") }, text = { Text("不会删除模型或图片。") }, confirmButton = { TextButton(onClick = { confirmReset = false; vm.resetOptions() }) { Text("恢复") } }, dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("取消") } })
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.hasCache) Card {
@@ -150,9 +160,8 @@ private fun ProcessingPage(vm: LabViewModel, openImage: () -> Unit, openModel: (
                 }
             }
             Group("01 图片与模型", "STRnet2 · " + (vm.loadedModelTile?.let { "$it 分块" } ?: "未加载"), true) {
-                OutlinedButton(enabled = enabled, onClick = openImage, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (vm.sourceSize == null) "选择图片" else "更换图片")
-                }
+                Button(enabled = enabled, onClick = openPhotos, modifier = Modifier.fillMaxWidth()) { Text("从相册选择") }
+                OutlinedButton(enabled = enabled, onClick = openImage, modifier = Modifier.fillMaxWidth()) { Text("从文件选择") }
                 vm.sourceSize?.let { Text("原图 ${it.first} × ${it.second}") }
                 Text("当前模型分块：${vm.loadedModelTile ?: "未加载"}")
                 if (vm.modelHash.isNotBlank()) Text("SHA256：${vm.modelHash.take(12)}…", style = MaterialTheme.typography.bodySmall)
@@ -161,7 +170,8 @@ private fun ProcessingPage(vm: LabViewModel, openImage: () -> Unit, openModel: (
                     OutlinedButton(enabled = enabled, onClick = openModel, modifier = Modifier.weight(1f)) { Text("导入 ONNX") }
                     OutlinedButton(enabled = enabled, onClick = openEncrypted, modifier = Modifier.weight(1f)) { Text("导入加密 ZIP") }
                 }
-                Text("执行使用已加载模型的分块尺寸，导入时验证待导入尺寸。", style = MaterialTheme.typography.bodySmall)
+                if (vm.loadedModelTile != null) TextButton(enabled = enabled, onClick = { confirmDelete = true }) { Text("删除已导入模型") }
+                Text("模型长期保存在应用内部，下次启动自动恢复；执行使用已加载模型的分块尺寸。", style = MaterialTheme.typography.bodySmall)
             }
             Group("02 图像尺寸", "${if (c.maxEdge == 0) "原始" else c.maxEdge} · ${ProcessingProfile.SUPPORTED_SCALES[c.scaleIndex]}×", false) {
                 Choice("基础图像最长边", c.maxEdge, listOf(0 to "原始", 2400 to "2400", 1600 to "1600", 1200 to "1200"), enabled) { v -> vm.updateConfig { it.copy(maxEdge = v) } }
@@ -206,6 +216,8 @@ private fun ProcessingPage(vm: LabViewModel, openImage: () -> Unit, openModel: (
                 OutlinedButton(enabled = vm.available, onClick = vm::releaseModelSession) { Text("释放模型 Session") }
             }
         }
+        Text("本次合成：${if (vm.modeIndex == 0) "FULL" else "MASKED"} / ${String.format(Locale.ROOT, "%.2f", vm.thresholdStep / 20f)} · 自动记忆", style = MaterialTheme.typography.bodySmall)
+        TextButton(enabled = enabled, onClick = { confirmReset = true }) { Text("恢复默认参数") }
         if (vm.grid?.valid == false) Text("推理尺寸超过1200万像素，请调整图像尺寸组。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.canClear && !vm.hasCache) OutlinedButton(onClick = vm::clearResult) { Text("清理结果") }
@@ -283,7 +295,7 @@ private fun ResultPage(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
         } else {
             Column(Modifier.fillMaxSize()) {
                 ComparisonArea(vm, Modifier.weight(1f).fillMaxWidth())
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { ResultControls(vm, save, export) }
+                Column(Modifier.heightIn(max = maxHeight * 0.42f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) { ResultControls(vm, save, export) }
             }
         }
     }
@@ -374,7 +386,10 @@ private fun ExperimentPage(vm: LabViewModel) {
         Text("连续10轮测试", style = MaterialTheme.typography.titleLarge)
         Text("同图同配置，首轮冷启动，后续复用 Session。")
         Button(enabled = vm.canRun && vm.config.reuseSession, onClick = { vm.start(10) }) { Text("开始性能测试") }
-        if (vm.hasCache) Text("清理当前画质结果后可开始新实验。")
+        if (vm.hasCache) {
+            Text("清理当前画质结果后可开始新实验。")
+            OutlinedButton(enabled = vm.canClear, onClick = { vm.clearResult(false) }) { Text("清理当前结果") }
+        }
         if (!vm.config.reuseSession) Text("请在运行环境开启 Session 复用。")
         if (vm.benchmarkRequested > 0) {
             Text("完成 ${rounds.size}/${vm.benchmarkRequested} 轮", style = MaterialTheme.typography.titleMedium)
