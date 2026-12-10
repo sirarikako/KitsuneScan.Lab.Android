@@ -18,7 +18,8 @@ enum class MirrorEnhancement { NONE, HORIZONTAL_FLIP }
 /** Production options; color preprocessing and diagnostic knobs are intentionally excluded. */
 data class RestorationOptions(
     val mirror: MirrorEnhancement = MirrorEnhancement.NONE,
-    val composition: QualityComposition = QualityComposition()
+    val composition: QualityComposition = QualityComposition(),
+    val binarizationEnabled: Boolean = true
 )
 
 /** Inference-affecting options, independent of runtime and composition policy. */

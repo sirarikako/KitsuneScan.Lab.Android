@@ -22,7 +22,7 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
   - `:engine-android` 内部不提供 `maxEdge` 预缩小逻辑；若目标推理像素数超过 `OutputGrid.MAX_INFERENCE_PIXELS`（`12,000,000`），直接抛异常失败。
   - 当 `profile.scale > 1.0` 时，内部放大推理完成后无条件调用 `OutputGrid.restoreToInput(...)` 还原至 `source.width × source.height`，因此 `RestorationOutput.bitmap` 宽高恒等于输入图像宽高。
   - `EffectiveConfig.mapping` 记录实际整数宽高比（`inferenceScaleX` / `inferenceScaleY`）、半像素中心约定（`half_pixel`）与 `AlignmentSemantics.INPUT_GRID_RESTORED_CONTENT_UNVERIFIED`（尺寸还原不代表模型内容零形变）。`ContentProtection` 仅保留 L2 P2 原卷保护边界（默认 `NONE`），不与 `OutputGrid` 混用。
-  - `RestorationOutput.binaryReference` 来自生成模型输入的同一次二值化。`whiteBackground` 由该次阈值算子记录为 8-bit 纸面值。参照以 `KBR1` 格式交接，12 字节头记录格式和 L1 尺寸，随后是按行、低位先行的 1-bit 像素。置位表示黑色。
+  - 启用二值化时，`RestorationOutput.binaryReference` 来自生成模型输入的同一次二值化。`whiteBackground` 由该次阈值算子记录为 8-bit 纸面值。参照以 `KBR1` 格式交接，12 字节头记录格式和 L1 尺寸，随后是按行、低位先行的 1-bit 像素。置位表示黑色。
   - 等尺寸保留原二值值。放大推理时，每个 L1 像素采用覆盖范围内的推理像素中心，只要含黑即保留黑色。合成回归覆盖奇数尺寸、单像素竖线、分数线和孤立小数点。实机纸面、放大回映射品质及连续运行内存作为冻结前的验收项目。
 - **后端选择与执行元数据**：
   - `BackendSelection.AUTO` 优先尝试已具备 HTP 条件的 `Backend.NPU`，首块通过 ORT profiling 验证实际 EP；仅在尚未发出分块进度前，允许对明确的 `OrtException` / `BackendVerificationException` 执行整页 `Backend.CPU` 回退并记录 `wholeRunFallbackReason`。手动显式指定 `Backend.NPU` 或 `strict = true` 严禁静默回退。
@@ -31,8 +31,8 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 - **`@ExperimentalRestorationApi` 编译期隔离**：
   - `BlendMode` 对照、`sampleEvery`、推理尺度诊断图像回调（`RestorationDiagnostics`：`inferenceOriginal` / `modelInput` / `inferenceRaw` / `score`）以及兼容 Lab 的 `ProcessingProfile.experimental(...)` 工厂 均标记 `@ExperimentalRestorationApi`（`RequiresOptIn.Level.ERROR`）。主仓不启用该注解，从编译期阻断实验旋钮误入正式链路。
 
-- **已正式化、待主 App 联合验收的功能协作型 API**：`ProcessingProfile` 多倍率构造、`SUPPORTED_SCALES`、`RestorationOptions`（镜像与 P1/P2 合成）、必传 options 的七参数 `restore` 重载、正式 `restoreRecomposable`、`RecomposableRestoration` 的初始输出/合成、`recompose`、`copyComposedPreview` 与 `close`、`RecompositionOutput`。残留清理邻域上限 12 推理网格像素。旧六参数入口、默认 FULL、KBR1/OutputGrid 契约不变；主 App 不需 opt-in。候选 SHA 须通过完整 Lab CI 后方可固定接入。
-- Lab 实验选项 `QualityInferenceOptions.binarizationEnabled` 默认开启；关闭时跳过高斯二值化，直接使用缩放及可选彩笔预擦除后的 RGB / Float32 [0,1] 三通道输入，保留未选中区域的 RGB。该模式超出模型声明的二值输入语义，仅供对照实验，不改变正式 API。关闭时不提供 KBR1 或二值纸面值；P1/P2 的墨迹证据与统计统一使用模型输入亮度 <192（不对实际推理图像二值化）。切换需重新推理，快照保留实际输入。RGB 模式额外保留每像素 4 字节的颜色数组，真机内存和模型效果待验收。
+- **已正式化、待主 App 联合验收的功能协作型 API**：`ProcessingProfile` 多倍率构造、`SUPPORTED_SCALES`、`RestorationOptions`（镜像、可选二值化与 P1/P2 合成）、必传 options 的七参数 `restore` 重载、正式 `restoreRecomposable`、`RecomposableRestoration` 的初始输出/合成、`recompose`、`copyComposedPreview` 与 `close`、`RecompositionOutput`。残留清理邻域上限 12 推理网格像素。旧六参数入口、默认 FULL、KBR1/OutputGrid 契约不变；主 App 不需 opt-in。候选 SHA 须通过完整 Lab CI 后方可固定接入。
+- `RestorationOptions.binarizationEnabled` 与 `EffectiveConfig.binarizationEnabled` 已正式化（默认 `true`，待主 App 联合真机验收冻结）；正式一次性与可重合成入口均透传该设置，输出记录本次实际设置。关闭时跳过高斯二值化，直接使用缩放后的 RGB / Float32 [0,1] 三通道输入（实验入口仍可额外使用彩笔预擦除），保留未选中区域的 RGB。该模式超出模型声明的二值输入语义，但不修改模型契约；真实模型效果待验收。关闭时 `binaryReference == null`、`whiteBackground == null`，不生成 KBR1 或二值纸面值；P1/P2 的墨迹证据与统计统一使用模型输入亮度 <192（不对实际推理图像二值化）。切换需重新推理，快照保留实际输入。RGB 模式额外保留每像素 4 字节的颜色数组，真机内存待验收。`QualityInferenceOptions` 仍为实验 API；旧六参数入口和默认二值化行为不变。
 - 彩笔预擦除、实验入口及诊断（包括 `QualityImage`、原始分数、批量诊断预览和统计）仍保持 `@ExperimentalRestorationApi`。快照所有权、失效、取消、分数精度及验收见 [QUALITY_TUNING_API.md](QUALITY_TUNING_API.md)。未经联合真机验收不得冻结。
 
 ## 跨仓开发与验收

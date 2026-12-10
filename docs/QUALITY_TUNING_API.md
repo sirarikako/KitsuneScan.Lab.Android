@@ -10,6 +10,7 @@
 | 预处理 | ProcessingProfile.offset | 0–30 / 10 | 重新推理 |
 | 预处理 | scale / interpolation / scaleWindow | 1/1.5/2/2.5×，BICUBIC/LANCZOS4，是否随倍率调整窗口 / 1×、BICUBIC、false | 重新推理 |
 | 推理 | RestorationOptions.mirror（正式） | NONE / HORIZONTAL_FLIP；默认 NONE | 重新推理 |
+| 预处理 | RestorationOptions.binarizationEnabled（正式） | true / false；默认 true | 重新推理 |
 | 预处理 | color.enabled | false / true；默认 false | 重新推理 |
 | 预处理 | color.colors | RED / BLUE / RED_BLUE；默认 RED_BLUE | 重新推理 |
 | 预处理 | color.method | HSV / RGB / LAB / LOCAL / COMBINED；默认 COMBINED | 重新推理 |
@@ -24,16 +25,16 @@
 
 ## 算法与 Windows 差异
 
-处理顺序：推理倍率 → 可选彩笔预擦除 → 灰度/高斯自适应二值化 → STRnet2 分块 → 可选镜像输出均值 → 分块加权融合 → FULL/MASKED → OutputGrid 还原到输入尺寸。
+处理顺序：推理倍率 → 可选彩笔预擦除 → 可选灰度/高斯自适应二值化（默认开启） → STRnet2 分块 → 可选镜像输出均值 → 分块加权融合 → FULL/MASKED → OutputGrid 还原到输入尺寸。
 
 - 手写分数：mask 三通道均值后裁剪至 [0,1]；分块按现有权重融合，完整浮点分数最终除以权重后再判断 `score >= threshold`，绝不按 tile 阈值化。镜像按正常/水平翻转输入两次运行，同一 Session；翻转回输出坐标，先计算 RGB 浮点均值及各方向归约后的 score 均值，再进入原有融合算法。仍使用现有 RGB 量化及边界规则，不移植 Windows upstream preset 的其他变化。
-- FULL：原有融合修复图；MASKED：以本次实际送入模型的二值图为基础，只替换达到阈值的像素；Windows 的彩色（或预擦除彩色）底图不是 Android 合成基础。独立彩笔掩膜不与 AI 阈值掩膜混用。
+- FULL：原有融合修复图；MASKED：以本次实际送入模型的图为基础（默认二值图，关闭二值化时为 RGB），只替换达到阈值的像素；Windows 的彩色（或预擦除彩色）底图不是 Android 合成基础。独立彩笔掩膜不与 AI 阈值掩膜混用。
 - 彩笔：移植 Windows hue/saturation/value、signed RGB difference、Lab axis 和 512 最长边局部色差背景（11×11 median），组合条件沿用 Windows；椭圆核扩张、Telea 3px inpaint，掩膜外像素保留。Android 对全部方法都拒绝覆盖大于 40% 的掩膜（Windows HSV 仅禁止全覆盖），为主动的保守安全差异。不是可靠的手写/彩色印刷分类器。默认关闭。
-- 不修改调用方原图。BinaryReference 继续从同一次二值化生成，使用现有 KBR1 和 pixel-center-any-ink 映射；正式输出强制输入宽高。
+- 不修改调用方原图。启用二值化时 BinaryReference 继续从同一次二值化生成，使用现有 KBR1 和 pixel-center-any-ink 映射；正式输出强制输入宽高。关闭时直接使用 RGB Float32 [0,1] 三通道推理，`binaryReference == null`、`whiteBackground == null`，不生成 KBR1 与二值纸面值；P1/P2 仅以输入亮度 <192 判定墨迹证据，不对推理图像二值化。模型声明的二值输入契约不变，RGB 模式实际画质待主 App 联合真机验收。
 
 ## 正式主 App 接口（不需要 opt-in）
 
-ProcessingProfile 主构造器正式支持 scale、interpolation、scaleWindow 与 SUPPORTED_SCALES；原六参数位置调用和默认 101/10、1×、BICUBIC、false、NONE 保持。RestorationOptions(mirror, composition) 正式承载镜像及 P1/P2 合成配置，彩笔默认关闭。QualityComposition、其枚举及 ResidualCleanupOptions、NoiseCleanupOptions 和有效参数属性均正式化。
+ProcessingProfile 主构造器正式支持 scale、interpolation、scaleWindow 与 SUPPORTED_SCALES；原六参数位置调用和默认 101/10、1×、BICUBIC、false、NONE 保持。RestorationOptions(mirror, composition, binarizationEnabled = true) 正式承载镜像、可选二值化及 P1/P2 合成配置，保留原双参数位置调用，彩笔默认关闭。`RestorationOptions.binarizationEnabled` 与 `EffectiveConfig.binarizationEnabled` 均无需 opt-in，默认 true；正式一次性与快照入口都记录本次实际配置，重合成沿用原推理配置。候选待主 App 联合真机验收后冻结。QualityComposition、其枚举及 ResidualCleanupOptions、NoiseCleanupOptions 和有效参数属性均正式化。
 
 ```kotlin
 val profile = ProcessingProfile(scale = 1.5, scaleWindow = true)
@@ -51,7 +52,7 @@ try {
 }
 ```
 
-多页等一次性处理使用 engine.restore(model, input, profile, runtime, options)，旧六参数入口不变。正式预览与实验 COMPOSED 预览共享全网格评估及最近中心采样，不能替代输入尺寸的正式结果。空间合成仍可能耗时，主 App 应在后台执行并取消过期任务；所有输出位图归调用方。快照不依赖 Session；关闭引擎后仍可使用。输入、倍率、镜像等变化须重推理。正式 RecompositionOutput 记录 composition 和 recompositionMs，output.execution 仍为原推理记录。
+多页等一次性处理使用 engine.restore(model, input, profile, runtime, options)，旧六参数入口不变。正式预览与实验 COMPOSED 预览共享全网格评估及最近中心采样，不能替代输入尺寸的正式结果。空间合成仍可能耗时，主 App 应在后台执行并取消过期任务；所有输出位图归调用方。快照不依赖 Session；关闭引擎后仍可使用。输入、倍率、镜像、二值化开关等变化须重推理。正式 RecompositionOutput 记录 composition 和 recompositionMs，output.execution 仍为原推理记录。
 
 仍隔离：ColorPreeraseOptions、InkColors、InkDetection、QualityInferenceOptions、ExperimentalRestorationOptions、RestorationDiagnostics、BlendMode/sampleEvery、QualityImage、QualityStatistics、QualityDiagnosticsContract、applicableMasks() 和快照的 inferenceOptions、copyInferenceImage、copyPreviewImage、renderBatch、recomposeWithPreviews、writeScores，以及带 experimental/诊断的推理入口。实验 restoreRecomposable 必须显式传 experimental。
 
@@ -92,7 +93,7 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 
 ### 快照生命周期、线程与失效
 
-- `RecomposableRestoration` 是一次推理的不可替换快照，不是按文件路径自动命中的全局缓存。内部独占二值字节数组、修复 ARGB 数组及 Float32 分数数组。不暴露可变数组或 ORT 对象。
+- `RecomposableRestoration` 是一次推理的不可替换快照，不是按文件路径自动命中的全局缓存。内部独占二值字节数组、修复 ARGB 数组及 Float32 分数数组；关闭二值化时额外保留实际 RGB 颜色数组（每推理像素 4 字节）。不暴露可变数组或 ORT 对象。
 - 模型、profile、runtime、图像网格与原始推理执行信息由 initialOutput 携带；inferenceOptions/initialComposition 记录该次配置。调用方必须在更换输入或推理配置时关闭旧快照，不能把旧结果标为新配置。Lab 锁定推理相关控件，点击清理结果解锁；换图/换模型/重新处理自动清理。
 - 快照可反复合成、释放引擎 Session 或关闭引擎后仍可使用。close 幂等，释放数组引用；不回收调用方输入、initialOutput.bitmap、其他返回位图。所有返回位图由调用方回收。
 - 快照方法串行同步；在后台 worker 调用，不在取消回调重入快照。每行检查取消，OpenCV 调用本身不可中断；关闭等待当前调用结束。不要与另一个线程同时回收使用中的 Bitmap。
@@ -100,7 +101,7 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 
 ### 内存与性能
 
-1200 万像素：二值 ByteArray 12 MB、ARGB IntArray 48 MB、Float32 分数 48 MB，快照数组约 108 MB（十进制，约 103 MiB）。另有原图、输出、Lab 诊断 Bitmap、重合成临时位图、滑动融合带、ORT 和 Native 内存；不能把 108 MB 当作总峰值。仅按需启用快照；Lab 彩笔检测使用逐行 Java 数组，LOCAL 使用 OpenCV Float32 背景，及时释放临时 Mat；HSV/Lab 按 64 行分条转换，避免全图色彩转换与全图 float32 背景同时分配。对比视图静态预览最长边 1600、拖动动态预览 1200，避免全尺寸对比位图上传 GPU；实际保存和 ZIP 合成始终用全分辨率。8-bit 分数量化会引入最大约 0.5/255（0.00196）的绝对误差，阈值附近可能错误选择像素，本次不采用量化缓存。Float32 实际消耗及低内存安全性需真机测试；遇到内存不足应降低基础长边/倍率。镜像模型执行次数为分块数×2，实际耗时和收益待测。模型运行次数及 ORT 时间表示最终成功执行路径，自动回退前失败尝试单独按现有 fallback reason 记录。PSS 是离散采样而非连续峰值。
+1200 万像素：二值 ByteArray 12 MB、ARGB IntArray 48 MB、Float32 分数 48 MB，快照数组约 108 MB（十进制，约 103 MiB）；关闭二值化时额外颜色数组约 48 MB，实际峰值需真机验收。另有原图、输出、Lab 诊断 Bitmap、重合成临时位图、滑动融合带、ORT 和 Native 内存；不能把 108 MB 当作总峰值。仅按需启用快照；Lab 彩笔检测使用逐行 Java 数组，LOCAL 使用 OpenCV Float32 背景，及时释放临时 Mat；HSV/Lab 按 64 行分条转换，避免全图色彩转换与全图 float32 背景同时分配。对比视图静态预览最长边 1600、拖动动态预览 1200，避免全尺寸对比位图上传 GPU；实际保存和 ZIP 合成始终用全分辨率。8-bit 分数量化会引入最大约 0.5/255（0.00196）的绝对误差，阈值附近可能错误选择像素，本次不采用量化缓存。Float32 实际消耗及低内存安全性需真机测试；遇到内存不足应降低基础长边/倍率。镜像模型执行次数为分块数×2，实际耗时和收益待测。模型运行次数及 ORT 时间表示最终成功执行路径，自动回退前失败尝试单独按现有 fallback reason 记录。PSS 是离散采样而非连续峰值。
 
 ## Lab 操作与 ZIP
 
@@ -112,7 +113,7 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 ## 自动验证与 S25 真机计划
 
 新增 JVM 测试：阈值边界、NaN/Inf、单调性、FULL 独立、融合分数精度、镜像坐标及双输出均值。
-新增 Android 合成模型测试：1/1.5/2/2.5×、奇数非方形页、独立 Float32 参考掩膜/合成及输出网格、KBR1 默认回归、关闭 Session/引擎后多次合成、释放与取消、镜像次数与 Kotlin/Native 一致性；新增彩笔合成图测试与 R8 候选接口 smoke。既有合成参考、默认 FULL、1200 万上限、正式入口、CI 门禁仍执行。实际通过状态以对应 PR Actions 为准，不在此预宣告。
+新增 Android 合成模型测试：1/1.5/2/2.5×、奇数非方形页、独立 Float32 参考掩膜/合成及输出网格、KBR1 默认回归、关闭 Session/引擎后多次合成、释放与取消、镜像次数与 Kotlin/Native 一致性；新增彩笔合成图测试与 R8 候选接口 smoke。可选二值化正式化补充无 opt-in 编译契约、正式与实验路径逐像素对照、默认 KBR1/白底值回归及 R8 RGB smoke；真实画质与内存仍待主 App 联合验收。既有合成参考、默认 FULL、1200 万上限、正式入口、CI 门禁仍执行。实际通过状态以对应 PR Actions 为准，不在此预宣告。
 
 | 组 | 对照 |
 |---|---|
