@@ -65,6 +65,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // Preserve shared instrumentation dependencies only in the R8 smoke target.
+            if (r8Test) proguardFiles("r8-smoke-proguard-rules.pro")
         }
     }
     testBuildType = if (r8Test) "release" else "debug"

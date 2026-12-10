@@ -294,7 +294,7 @@ jobs:
           script: |
             bash scripts/gradle-network-retry.sh :engine-android:connectedStandardDebugAndroidTest :app:connectedStandardDebugAndroidTest
             python scripts/verify_native.py app/build/outputs/apk/standard/debug/app-standard-debug.apk
-            bash scripts/gradle-network-retry.sh -Pr8Test=true -Pandroid.testInstrumentationRunnerArguments.class=com.kitsunescan.lab.R8ReleaseSmokeTest :app:connectedStandardReleaseAndroidTest
+            bash scripts/run_r8_smoke.sh
       - name: Upload instrumented test report
         if: always()
         uses: actions/upload-artifact@v4
@@ -303,7 +303,8 @@ jobs:
           path: |
             engine-android/build/outputs/androidTest-results/connected/
             app/build/outputs/androidTest-results/connected/
-          if-no-files-found: warn
+            build/r8-smoke-diagnostics/
+          if-no-files-found: error
   pr-merge-compat:
     needs: detect-changes
     if: github.event_name == 'pull_request' && needs.detect-changes.outputs.run_android == 'true'
