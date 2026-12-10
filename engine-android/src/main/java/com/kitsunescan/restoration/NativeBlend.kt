@@ -28,6 +28,7 @@ internal object NativeBlend {
         x: Int,
         y: Int,
         tile: Int,
+        halo: Int,
         reducedScores: Boolean
     ): Boolean
 
@@ -51,14 +52,14 @@ internal object NativeBlend {
         x: Int,
         y: Int,
         tile: Int,
-        reducedScores: Boolean = false
+        reducedScores: Boolean = false, halo: Int = Tiles.HALO
     ) {
-        val step = Tiles.step(tile)
+        val step = Tiles.step(tile, halo)
         require(w > 0 && h > 0 && x in 0 until w && y in 0 until h)
         require(rgb.size == 3 * tile * tile && scores.size == rgb.size)
         require(weights.size == step + 2 * Tiles.MARGIN && band.size.toLong() == w.toLong() * weights.size * 5)
         check(loaded)
-        require(accumulateNative(band, rgb, scores, weights, w, h, x, y, tile, reducedScores)) { "原生融合失败或非有限输出" }
+        require(accumulateNative(band, rgb, scores, weights, w, h, x, y, tile, halo, reducedScores)) { "原生融合失败或非有限输出" }
     }
 
     fun finish(band: FloatArray, pixels: IntArray, mask: IntArray, w: Int, y: Int, first: Int, end: Int) {
@@ -69,10 +70,9 @@ internal object NativeBlend {
         require(finishNative(band, pixels, mask, w, y, first, end)) { "原生融合权重或输出无效" }
     }
 
-    fun classic(band: FloatArray, rf: FloatBuffer, mf: FloatBuffer, w: Int, h: Int, x: Int, y: Int, tile: Int, reducedScores: Boolean = false) {
-        val step = Tiles.step(tile)
+    fun classic(band: FloatArray, rf: FloatBuffer, mf: FloatBuffer, w: Int, h: Int, x: Int, y: Int, tile: Int, reducedScores: Boolean = false, halo: Int = Tiles.HALO) {
+        val step = Tiles.step(tile, halo)
         val margin = Tiles.MARGIN
-        val halo = Tiles.HALO
         val area = tile * tile
         for (gy in max(0, y - margin) until min(h, y + step + margin)) {
             val iy = gy - y + halo

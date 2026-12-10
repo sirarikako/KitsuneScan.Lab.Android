@@ -27,8 +27,16 @@ data class RestorationOptions(
 data class QualityInferenceOptions(
     val mirror: MirrorEnhancement = MirrorEnhancement.NONE,
     val color: ColorPreeraseOptions = ColorPreeraseOptions(),
-    val binarizationEnabled: Boolean = true
-)
+    val binarizationEnabled: Boolean = true,
+    val halo: Int = DEFAULT_HALO
+) {
+    init { require(halo in SUPPORTED_HALOS) }
+
+    companion object {
+        const val DEFAULT_HALO = Tiles.HALO
+        val SUPPORTED_HALOS: List<Int> = listOf(64, 96, 106, 128, 192)
+    }
+}
 
 data class ResidualCleanupOptions(
     val enabled: Boolean = false,

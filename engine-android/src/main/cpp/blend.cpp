@@ -4,7 +4,7 @@
 #include <cstdint>
 
 namespace {
-constexpr int margin=32, halo=64;
+constexpr int margin=32;
 template<typename Array, typename T> struct Elements;
 template<> struct Elements<jfloatArray,jfloat> {
     JNIEnv* env; jfloatArray array; jfloat* ptr; jint mode;
@@ -33,7 +33,7 @@ inline jint argb(int r,int g,int b) {
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_kitsunescan_restoration_NativeBlend_accumulateNative(JNIEnv* env,jobject,jfloatArray band,jfloatArray rgb,
-    jfloatArray scores,jfloatArray weights,jint w,jint h,jint x,jint y,jint tile,jboolean reducedScores) {
+    jfloatArray scores,jfloatArray weights,jint w,jint h,jint x,jint y,jint tile,jint halo,jboolean reducedScores) {
     Elements<jfloatArray,jfloat> B(env,band,0); if(!B.ptr) return JNI_FALSE;
     Elements<jfloatArray,jfloat> R(env,rgb,JNI_ABORT); if(!R.ptr) return JNI_FALSE;
     Elements<jfloatArray,jfloat> S(env,scores,JNI_ABORT); if(!S.ptr) return JNI_FALSE;
