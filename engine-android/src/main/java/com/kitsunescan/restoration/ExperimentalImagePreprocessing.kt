@@ -43,29 +43,51 @@ data class ColorEnhancementOptions(
 /** Whole-image Lab experiments. The caller owns the returned bitmap. */
 @ExperimentalRestorationApi
 object ExperimentalImagePreprocessing {
-    fun gaussian(
+    /** Owns model input and color diagnostics. At 1x the inference original borrows the source. */
+    @ExperimentalRestorationApi
+    class ModelInput internal constructor(
+        val inferenceOriginal: Bitmap,
+        val modelInput: Bitmap,
+        val colorMask: Bitmap?,
+        val colorResult: Bitmap?,
+        val effectiveWindow: Int,
+        val scaleMs: Long,
+        val colorPreeraseMs: Long?,
+        private val ownsOriginal: Boolean
+    ) : AutoCloseable {
+        fun releaseInferenceOriginal() {
+            if (ownsOriginal && !inferenceOriginal.isRecycled) inferenceOriginal.recycle()
+        }
+
+        override fun close() {
+            modelInput.recycle()
+            colorMask?.recycle()
+            colorResult?.recycle()
+            releaseInferenceOriginal()
+        }
+    }
+
+    fun prepare(
         source: Bitmap,
-        profile: ProcessingProfile
-    ): Bitmap {
+        profile: ProcessingProfile,
+        binarizationEnabled: Boolean,
+        color: ColorPreeraseOptions,
+        cancelled: () -> Boolean = { false }
+    ): ModelInput {
+        if (cancelled()) throw CancellationException("已取消")
         val plan = InferenceScaleAdapter.plan(source.width, source.height, profile.scale)
+        val window = InferenceScaleAdapter.window(profile.window, profile.scale, profile.scaleWindow)
+        val start = android.os.SystemClock.elapsedRealtime()
         val scaled = InferenceScaleAdapter.resize(source, plan, profile.interpolation)
+        val scaleMs = android.os.SystemClock.elapsedRealtime() - start
         try {
-            require(OpenCVLoader.initLocal()) { "OpenCV 初始化失败，无法执行高斯二值化" }
-            val rgba = Mat()
-            val gray = Mat()
-            val binary = Mat()
-            try {
-                Utils.bitmapToMat(scaled, rgba)
-                gaussianThreshold(rgba, gray, binary,
-                    InferenceScaleAdapter.window(profile.window, profile.scale, profile.scaleWindow), profile.offset)
-                return binary.toBitmap(scaled.width, scaled.height)
-            } finally {
-                rgba.release()
-                gray.release()
-                binary.release()
-            }
-        } finally {
+            val prepared = prepareModelInput(scaled, binarizationEnabled, color, window, profile.offset,
+                diagnostics = true, captureTensorInput = false, cancelled = cancelled)
+            return ModelInput(scaled, checkNotNull(prepared.bitmap), prepared.color.mask, prepared.color.repaired,
+                window, scaleMs, prepared.colorMs, ownsOriginal = scaled !== source)
+        } catch (failure: Throwable) {
             if (scaled !== source) scaled.recycle()
+            throw failure
         }
     }
 

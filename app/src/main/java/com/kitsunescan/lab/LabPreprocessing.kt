@@ -5,8 +5,9 @@ package com.kitsunescan.lab
 import android.graphics.Bitmap
 import android.os.Debug
 import android.os.SystemClock
-import com.kitsunescan.restoration.ColorEnhancementOptions
-import com.kitsunescan.restoration.ExperimentalImagePreprocessing
+import com.kitsunescan.restoration.*
+import com.kitsunescan.lab.tools.DiagnosticPng
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStream
 import java.util.zip.ZipEntry
@@ -18,15 +19,84 @@ internal enum class LabPreprocessing(val label: String) {
     COLOR_ENHANCEMENT("保色白底增强（OpenCV）")
 }
 
-internal fun LabConfig.preprocessingKey(): LabConfig = when (preprocessing) {
-    LabPreprocessing.NONE -> LabConfig(preprocessing = preprocessing, maxEdge = maxEdge)
-    LabPreprocessing.COLOR_ENHANCEMENT -> LabConfig(preprocessing = preprocessing, maxEdge = maxEdge, enhancement = enhancement)
-    LabPreprocessing.GAUSSIAN_BINARY -> LabConfig(preprocessing = preprocessing, maxEdge = maxEdge, scaleIndex = scaleIndex,
-        interpolationIndex = interpolationIndex, scaleWindow = scaleWindow, window = window, offset = offset)
+internal fun LabConfig.preprocessingKey(): LabConfig {
+    val defaults = LabConfig()
+    return defaults.copy(
+        preprocessing = preprocessing,
+        maxEdge = maxEdge,
+        scaleIndex = scaleIndex,
+        interpolationIndex = if (scaleIndex != 0) interpolationIndex else 0,
+        window = if (binarizationEnabled) window else defaults.window,
+        offset = if (binarizationEnabled) offset else defaults.offset,
+        scaleWindow = binarizationEnabled && scaleWindow,
+        enhancement = when {
+            preprocessing != LabPreprocessing.COLOR_ENHANCEMENT -> defaults.enhancement
+            enhancement.sharpen && enhancement.amount > 0.0 -> enhancement
+            else -> enhancement.copy(minimumSigma = defaults.enhancement.minimumSigma,
+                sigmaDivisor = defaults.enhancement.sigmaDivisor,
+                amount = if (enhancement.sharpen) enhancement.amount else defaults.enhancement.amount)
+        },
+        colorEnabled = colorEnabled,
+        colorIndex = if (colorEnabled) colorIndex else defaults.colorIndex,
+        colorMethodIndex = if (colorEnabled) colorMethodIndex else InkDetection.COMBINED.ordinal,
+        colorStrength = if (colorEnabled) colorStrength else defaults.colorStrength,
+        colorDilation = if (colorEnabled) colorDilation else 0
+    )
 }
 
-internal fun LabConfig.useColorPreerase() =
-    colorEnabled && preprocessing != LabPreprocessing.COLOR_ENHANCEMENT
+internal fun LabConfig.colorOptions() = ColorPreeraseOptions(
+    colorEnabled, InkColors.entries[colorIndex], InkDetection.entries[colorMethodIndex], colorStrength, colorDilation
+)
+
+internal fun JSONObject.recordPreprocessing(
+    config: LabConfig,
+    profile: ProcessingProfile,
+    base: Bitmap,
+    inferenceWidth: Int,
+    inferenceHeight: Int,
+    effectiveWindow: Int,
+    scaleMs: Long,
+    enhancement: EnhancementRun?,
+    colorMs: Long?
+) {
+    val color = config.colorOptions()
+    put("preprocessing_mode", config.preprocessing.name)
+    put("preprocessing_stages", JSONArray(buildList {
+        if (enhancement != null) add("color_enhancement")
+        if (profile.scale != 1.0) add("inference_scale")
+        if (color.enabled) add("color_preerase")
+        if (config.binarizationEnabled) add("gaussian_adaptive_threshold")
+        add("model_input")
+    }))
+    put("binarization_enabled", config.binarizationEnabled)
+    put("window", if (config.binarizationEnabled) effectiveWindow else JSONObject.NULL)
+    put("offset", if (config.binarizationEnabled) profile.offset else JSONObject.NULL)
+    put("base_window", if (config.binarizationEnabled) profile.window else JSONObject.NULL)
+    put("scale_window", profile.scaleWindow)
+    put("base_width", base.width)
+    put("base_height", base.height)
+    put("inference_width", inferenceWidth)
+    put("inference_height", inferenceHeight)
+    put("inference_scale", profile.scale)
+    put("interpolation", if (profile.scale == 1.0) "none" else profile.interpolation.name)
+    put("effective_interpolation", if (profile.scale == 1.0) "none" else profile.interpolation.name)
+    put("requested_interpolation", profile.interpolation.name)
+    put("scale_ms", scaleMs)
+    put("color_preerase", color.enabled)
+    put("color_colors", color.colors.name)
+    put("color_detection", color.method.name)
+    put("color_strength", color.strength)
+    put("color_mask_dilation", color.dilation)
+    put("color_mask_dilation_grid", "inference")
+    put("color_preerase_ms", colorMs ?: JSONObject.NULL)
+    if (enhancement != null) {
+        put("color_enhancement", config.enhancement.toJson())
+        put("color_enhancement_ms", enhancement.elapsedMs)
+        put("enhancement_sampled_native_heap_bytes", enhancement.sampledNativeBytes)
+        put("enhancement_width", base.width)
+        put("enhancement_height", base.height)
+    }
+}
 
 internal fun ColorEnhancementOptions.toJson() = JSONObject()
     .put("background_edge", backgroundEdge)
@@ -79,25 +149,58 @@ internal fun enhanceDocument(
 
 internal class PreprocessingResult(
     val original: Bitmap,
-    val bitmap: Bitmap,
+    private val prepared: ExperimentalImagePreprocessing.ModelInput,
+    private val basePreprocessed: DiagnosticPng?,
+    private val inferenceOriginal: DiagnosticPng?,
     private val metadata: JSONObject,
     private val report: String
 ) : AutoCloseable {
+    val bitmap get() = prepared.modelInput
+
     override fun close() {
-        if (original !== bitmap) bitmap.recycle()
+        prepared.close()
         original.recycle()
+        basePreprocessed?.close()
+        inferenceOriginal?.close()
     }
 
     fun writeTo(destination: OutputStream) {
+        val exportMetadata = JSONObject(metadata.toString()).apply {
+            put("base_original_available", true)
+            put("original_semantics", "base_before_enhancement")
+            put("base_preprocessed_available", basePreprocessed != null)
+            put("base_original_file", "original.png")
+            put("model_input_file", "preprocessed.png")
+            put("inference_original_file", when {
+                inferenceOriginal != null -> "inference_original.png"
+                basePreprocessed != null -> "base_preprocessed.png"
+                else -> "original.png"
+            })
+            put("preprocessing_images", JSONObject().apply {
+                put("original.png", "base_before_enhancement")
+                if (basePreprocessed != null) put("base_preprocessed.png", "base_after_enhancement_before_scale")
+                if (inferenceOriginal != null) put("inference_original.png", "inference_before_color_preerase")
+                if (prepared.colorResult != null) put("color_result.png", "inference_after_color_preerase")
+                if (prepared.colorMask != null) put("color_mask.png", "color_preerase_mask_in_inference_grid")
+                put("preprocessed.png", "final_model_input_in_inference_grid")
+            })
+        }
         ZipOutputStream(destination.buffered()).use { zip ->
             fun entry(name: String, write: () -> Unit) {
                 zip.putNextEntry(ZipEntry(name))
                 write()
                 zip.closeEntry()
             }
-            entry("original.png") { check(original.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
-            entry("preprocessed.png") { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
-            entry("metadata.json") { zip.write(metadata.toString(2).toByteArray(Charsets.UTF_8)) }
+            fun png(name: String, bitmap: Bitmap) = entry(name) {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) { "PNG 编码失败: $name" }
+            }
+            png("original.png", original)
+            basePreprocessed?.let { entry("base_preprocessed.png") { it.writeTo(zip) } }
+            inferenceOriginal?.let { entry("inference_original.png") { it.writeTo(zip) } }
+            prepared.colorResult?.let { png("color_result.png", it) }
+            prepared.colorMask?.let { png("color_mask.png", it) }
+            png("preprocessed.png", bitmap)
+            entry("metadata.json") { zip.write(exportMetadata.toString(2).toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }
         }
     }

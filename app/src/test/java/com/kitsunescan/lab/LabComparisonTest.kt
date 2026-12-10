@@ -21,7 +21,8 @@ class LabComparisonTest {
             LabComparison.INPUT_ERASED to listOf(QualityImage.ACTUAL_ERASED_MASK),
             LabComparison.INPUT_RESIDUAL to emptyList(),
             LabComparison.INPUT_NOISE to emptyList(),
-            LabComparison.ORIGINAL_PREPROCESSED to emptyList()
+            LabComparison.ORIGINAL_PREPROCESSED to emptyList(),
+            LabComparison.BASE_ENHANCED to emptyList()
         )
         assertEquals(LabComparison.entries.toSet(), expected.keys)
         LabComparison.entries.forEach {

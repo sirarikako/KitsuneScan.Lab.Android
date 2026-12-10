@@ -251,7 +251,8 @@ data class RestorationDiagnostics(
     val colorMask: Bitmap? = null,
     val colorResult: Bitmap? = null,
     val inferenceOptions: QualityInferenceOptions = QualityInferenceOptions(),
-    val initialComposition: QualityComposition = QualityComposition()
+    val initialComposition: QualityComposition = QualityComposition(),
+    val colorPreeraseMs: Long? = null
 ) {
     fun dispose() {
         listOfNotNull(inferenceOriginal, modelInput, inferenceRaw, score, colorMask, colorResult)
@@ -854,7 +855,8 @@ class AndroidRestorationEngine internal constructor(
                                 colorMask = raw.colorMask,
                                 colorResult = raw.colorResult,
                                 inferenceOptions = quality,
-                                initialComposition = composition
+                                initialComposition = composition,
+                                colorPreeraseMs = raw.colorMs
                             )
                         )
                         transferredScaledToDiagnostics = scaled !== source

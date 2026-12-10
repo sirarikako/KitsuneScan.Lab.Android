@@ -24,7 +24,8 @@ class DiagnosticExport(
     private val baseOriginal: Bitmap? = null,
     private val retained: RecomposableRestoration? = null,
     private val composition: QualityComposition = retained?.initialComposition ?: diagnostics.initialComposition,
-    private val recompositionMs: Long? = null
+    private val recompositionMs: Long? = null,
+    private val basePreprocessed: DiagnosticPng? = null
 ) {
     private val metadata = JSONObject(parameters.toString()).apply {
         val cfg = output.effectiveConfig
@@ -71,6 +72,20 @@ class DiagnosticExport(
             }
         )
         put("base_original_available", baseOriginal != null)
+        put("base_preprocessed_available", basePreprocessed != null)
+        put("base_original_file", if (baseOriginal != null) "base_original.png"
+            else if (cfg.profile.scale == 1.0 && !enhanced) "original.png" else JSONObject.NULL)
+        put("inference_original_file", "original.png")
+        put("model_input_file", "model_input.png")
+        put("color_preerase_ms", diagnostics.colorPreeraseMs ?: JSONObject.NULL)
+        put("preprocessing_images", JSONObject().apply {
+            if (baseOriginal != null) put("base_original.png", "base_before_enhancement")
+            if (basePreprocessed != null) put("base_preprocessed.png", "base_after_enhancement_before_scale")
+            put("original.png", "inference_before_color_preerase")
+            if (diagnostics.colorResult != null) put("color_result.png", "inference_after_color_preerase")
+            if (diagnostics.colorMask != null) put("color_mask.png", "color_preerase_mask_in_inference_grid")
+            put("model_input.png", "final_model_input_in_inference_grid")
+        })
         val binarized = diagnostics.inferenceOptions.binarizationEnabled
         put("binarization_enabled", binarized)
         put("model_input_semantics", when {
@@ -195,6 +210,7 @@ class DiagnosticExport(
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) { "PNG 编码失败: base_original.png" }
                 }
             }
+            basePreprocessed?.let { png -> entry("base_preprocessed.png") { png.writeTo(zip) } }
             retained?.let { cache ->
                 val names = linkedMapOf(
                     QualityImage.THRESHOLD_MASK to "ai_threshold_mask.png",

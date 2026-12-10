@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kitsunescan.lab.tools.BackendDiagnostics
 import com.kitsunescan.lab.tools.DiagnosticExport
+import com.kitsunescan.lab.tools.DiagnosticPng
 import com.kitsunescan.restoration.*
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -22,6 +23,32 @@ class LabIntegrationSmokeTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private fun asset(name: String) = inst.context.assets.open("generated/$name")
     private fun bitmap(name: String) = asset(name).use { requireNotNull(BitmapFactory.decodeStream(it)) }
+
+    @Test
+    fun capturedStageLeavesNoNamedFileAndClosesItsDescriptor() {
+        val directory = java.nio.file.Files.createTempDirectory(inst.targetContext.cacheDir.toPath(), "stage-test-").toFile()
+        val source = Bitmap.createBitmap(16, 8, Bitmap.Config.ARGB_8888)
+        source.eraseColor(android.graphics.Color.MAGENTA)
+        try {
+            val capture = DiagnosticPng.capture(directory, source)
+            capture.use {
+                assertTrue(directory.listFiles().orEmpty().isEmpty())
+                repeat(2) {
+                    val encoded = ByteArrayOutputStream()
+                    capture.writeTo(encoded)
+                    val decoded = checkNotNull(BitmapFactory.decodeStream(encoded.toByteArray().inputStream()))
+                    try { assertTrue(source.sameAs(decoded)) } finally { decoded.recycle() }
+                }
+            }
+            assertThrows(java.io.IOException::class.java) { capture.writeTo(ByteArrayOutputStream()) }
+            source.recycle()
+            assertThrows(IllegalStateException::class.java) { DiagnosticPng.capture(directory, source) }
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+        } finally {
+            if (!source.isRecycled) source.recycle()
+            directory.delete()
+        }
+    }
 
     @Test
     fun encryptedImportAndHardwareProbeWork() {

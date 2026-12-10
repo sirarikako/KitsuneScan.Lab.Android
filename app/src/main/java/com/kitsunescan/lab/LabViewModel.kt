@@ -27,7 +27,7 @@ internal enum class LabComparison(val label: String) {
     INPUT_COMPOSED("模型输入 / 当前合成结果"),
     INPUT_RAW("模型输入 / AI 原始结果"),
     RAW_COMPOSED("AI 原始结果 / 当前合成结果"),
-    ORIGINAL_COLOR("彩色原图 / 彩笔预擦除"),
+    ORIGINAL_COLOR("彩笔预擦除前 / 彩笔预擦除后"),
     SCORE_THRESHOLD("手写分数 / 阈值掩膜"),
     COLOR_MASK("彩笔检测掩膜 / 彩笔预擦除"),
     BASE_FINAL("基础原图 / 最终输出"),
@@ -36,7 +36,8 @@ internal enum class LabComparison(val label: String) {
     INPUT_ERASED("模型输入 / 实际擦除掩膜"),
     INPUT_RESIDUAL("模型输入 / 残留笔画清理掩膜"),
     INPUT_NOISE("模型输入 / 小噪点清理掩膜"),
-    ORIGINAL_PREPROCESSED("原图 / 预处理图");
+    ORIGINAL_PREPROCESSED("基础原图 / 最终预处理图"),
+    BASE_ENHANCED("基础原图 / 保色白底增强图");
 
     fun dragPreviewKinds(): List<QualityImage> = when (this) {
         INPUT_COMPOSED, RAW_COMPOSED -> listOf(QualityImage.COMPOSED)
@@ -44,7 +45,7 @@ internal enum class LabComparison(val label: String) {
         THRESHOLD_EXPANDED -> listOf(QualityImage.THRESHOLD_MASK, QualityImage.EFFECTIVE_MASK)
         SCORE_HARD -> listOf(QualityImage.HARD_ERASE_MASK)
         INPUT_ERASED -> listOf(QualityImage.ACTUAL_ERASED_MASK)
-        INPUT_RAW, ORIGINAL_COLOR, COLOR_MASK, BASE_FINAL, INPUT_RESIDUAL, INPUT_NOISE, ORIGINAL_PREPROCESSED -> emptyList()
+        INPUT_RAW, ORIGINAL_COLOR, COLOR_MASK, BASE_FINAL, INPUT_RESIDUAL, INPUT_NOISE, ORIGINAL_PREPROCESSED, BASE_ENHANCED -> emptyList()
     }
 }
 
@@ -117,7 +118,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     private var currentBaseBitmap: Bitmap? = null
     private var output: RestorationOutput? = null
     private var preprocessingResult by mutableStateOf<PreprocessingResult?>(null)
-    private var displayPreprocessed by mutableStateOf<Bitmap?>(null)
+    private var displayEnhanced by mutableStateOf<Bitmap?>(null)
+    private var basePreprocessedPng: DiagnosticPng? = null
     val preprocessingOnly get() = preprocessingResult != null
     private var diagnostics: RestorationDiagnostics? = null
     private var diagnosticExport: DiagnosticExport? = null
@@ -215,7 +217,6 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             "ORT 注册后端: ${ai.onnxruntime.OrtEnvironment.getAvailableProviders().joinToString()}" +
             (dsp?.let { "\nDSP 路径设置失败: ${it.message}" } ?: "")
         config = savedOptions.load(backends)
-        ensureComparison()
         val missing = savedOptions.missingBackend(backends)
         unavailableSavedBackend = missing
         val previousHash = preferences.getString("modelHash", null)
@@ -271,32 +272,33 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val tile = loadedModelTile ?: return QualityInferenceOptions.SUPPORTED_HALOS
         return QualityInferenceOptions.SUPPORTED_HALOS.filter { it < tile / 2 }
     }
-    val canPreprocess get() = editable && image != null && grid?.let {
-        if (config.binarizationEnabled) it.valid else
-            it.baseWidth.toLong() * it.baseHeight <= OutputGrid.MAX_INFERENCE_PIXELS
-    } == true
+    val canPreprocess get() = editable && image != null && grid?.valid == true
     val canRun get() = editable && unavailableSavedBackend == null && loadedModelTile != null &&
         config.halo in haloOptions && sourceSize != null && grid?.valid == true
     val canAdjust get() = (!busy || recomposing) && hasCache && !destroyed
     val comparisonNames = LabComparison.entries.map { it.label }
-    val availableComparisons get() = if (preprocessingOnly) listOf(LabComparison.ORIGINAL_PREPROCESSED)
-    else LabComparison.entries.filter {
+    val availableComparisons get() = LabComparison.entries.filter {
         when (it) {
-            LabComparison.THRESHOLD_EXPANDED -> selectedPolicy.mode != AiOutputMode.FULL
-            LabComparison.SCORE_HARD -> selectedPolicy.mode in listOf(AiOutputMode.HARD_ERASE, AiOutputMode.HYBRID)
-            LabComparison.INPUT_RESIDUAL -> selectedPolicy.residualCleanup.enabled
-            LabComparison.INPUT_NOISE -> selectedPolicy.noiseCleanup.enabled
-            else -> true
+            LabComparison.ORIGINAL_PREPROCESSED -> true
+            LabComparison.BASE_ENHANCED -> displayEnhanced != null
+            LabComparison.ORIGINAL_COLOR, LabComparison.COLOR_MASK ->
+                comparisonPreviews.containsKey("color")
+            else -> !preprocessingOnly && when (it) {
+                LabComparison.THRESHOLD_EXPANDED -> selectedPolicy.mode != AiOutputMode.FULL
+                LabComparison.SCORE_HARD -> selectedPolicy.mode in listOf(AiOutputMode.HARD_ERASE, AiOutputMode.HYBRID)
+                LabComparison.INPUT_RESIDUAL -> selectedPolicy.residualCleanup.enabled
+                LabComparison.INPUT_NOISE -> selectedPolicy.noiseCleanup.enabled
+                else -> true
+            }
         }
     }
-    val comparisonGrid: Pair<Int, Int>? get() = output?.effectiveConfig?.let { cfg ->
-        if (compareIndex == LabComparison.BASE_FINAL.ordinal ||
-            (compareIndex == LabComparison.ORIGINAL_PREPROCESSED.ordinal && displayPreprocessed != null)) {
-            cfg.inputWidth to cfg.inputHeight
-        } else {
-            cfg.inferenceWidth to cfg.inferenceHeight
-        }
-    } ?: preprocessingResult?.bitmap?.let { it.width to it.height }
+    val comparisonGrid: Pair<Int, Int>? get() {
+        val baseGrid = compareIndex == LabComparison.BASE_FINAL.ordinal || compareIndex == LabComparison.BASE_ENHANCED.ordinal
+        val cfg = output?.effectiveConfig
+        if (cfg != null) return if (baseGrid) cfg.inputWidth to cfg.inputHeight else cfg.inferenceWidth to cfg.inferenceHeight
+        val bitmap = preprocessingResult?.let { if (baseGrid) it.original else it.bitmap }
+        return bitmap?.let { it.width to it.height }
+    }
     val pair: Pair<Bitmap?, Bitmap?> get() {
         val images = comparisonPreviews
         return when (compareIndex) {
@@ -311,9 +313,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             9 -> images["input"] to (transientPreview?.get(QualityImage.ACTUAL_ERASED_MASK) ?: postPreviews[QualityImage.ACTUAL_ERASED_MASK])
             10 -> images["input"] to postPreviews[QualityImage.RESIDUAL_CLEANUP_MASK]
             11 -> images["input"] to postPreviews[QualityImage.NOISE_CLEANUP_MASK]
-            LabComparison.ORIGINAL_PREPROCESSED.ordinal -> if (displayPreprocessed != null) {
-                displayBase to displayPreprocessed
-            } else images["original"] to images["input"]
+            LabComparison.ORIGINAL_PREPROCESSED.ordinal -> displayBase to images["input"]
+            LabComparison.BASE_ENHANCED.ordinal -> displayBase to displayEnhanced
             else -> images["input"] to (transientPreview?.get(QualityImage.COMPOSED) ?: composedPreview)
         }
     }
@@ -339,18 +340,21 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     }
     fun resetOptions() {
         if (!editable) return
-        if (preprocessingOnly) {
+        val defaults = LabConfig(importTile = loadedModelTile ?: 512)
+        if (preprocessingOnly && config.preprocessingKey() != defaults.preprocessingKey()) {
             clearRunArtifacts()
-            controls(false)
+            lastReport = ""
         }
-        config = LabConfig().copy(importTile = loadedModelTile ?: 512)
+        config = defaults
         unavailableSavedBackend = null
-        selectedPolicy = QualityComposition(); compareIndex = 0
+        selectedPolicy = QualityComposition()
+        if (!preprocessingOnly) compareIndex = 0
         savedOptions.save(config, backends)
         savedOptions.saveComposition(selectedPolicy)
-        savedOptions.saveComparison(compareIndex)
+        if (!preprocessingOnly) savedOptions.saveComparison(compareIndex)
         resetZoom()
         status = "已恢复默认实验参数；模型和图片保留"
+        controls(false)
     }
     fun navigate(target: Int) { finishThreshold(); page = target; fullscreen = false }
     fun showFullscreen(value: Boolean) { fullscreen = value && hasResult }
@@ -493,7 +497,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         qualityStatistics = null
         displayBase = null
         displayFinal = null
-        displayPreprocessed = null
+        displayEnhanced = null
+        basePreprocessedPng?.close()
+        basePreprocessedPng = null
         preprocessingResult?.close()
         preprocessingResult = null
         runParameters = null
@@ -598,19 +604,13 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    private fun makeComparisonPreviews(diag: RestorationDiagnostics): Map<String, Bitmap> {
+    private fun makeComparisonPreviews(vararg images: Pair<String, Bitmap?>): Map<String, Bitmap> {
         val result = mutableMapOf<String, Bitmap>()
         try {
-            for ((name, source) in listOf("input" to diag.modelInput, "raw" to diag.inferenceRaw,
-                "original" to diag.inferenceOriginal, "score" to diag.score, "color" to diag.colorResult,
-                "colorMask" to diag.colorMask)) {
+            for ((name, source) in images) {
                 if (source == null) continue
                 if (cancelled.get()) throw CancellationException()
-                val ratio = min(1.0, 1600.0 / max(source.width, source.height))
-                val w = max(1, (source.width * ratio).roundToInt())
-                val h = max(1, (source.height * ratio).roundToInt())
-                val preview = Bitmap.createScaledBitmap(source, w, h, false)
-                result[name] = if (preview === source) checkNotNull(source.copy(Bitmap.Config.ARGB_8888, false)) else preview
+                result[name] = displayPreview(source)
             }
             return result
         } catch (t: Throwable) {
@@ -716,7 +716,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     "\n连通：seed=${policy.connectedSeedThreshold}, candidate=${policy.connectedCandidateThreshold}, maxDistance=${policy.effectiveConnectedMaxDistance}px, nearInk=${policy.connectedRestrictNearOriginalInk}" +
                     "\n残留：${policy.residualCleanup}；噪点：${policy.noiseCleanup}"
                 val export = DiagnosticExport(out, checkNotNull(diagnostics), checkNotNull(runParameters), report,
-                    currentBaseBitmap?.takeIf { out.effectiveConfig.profile.scale > 1.0 || displayPreprocessed != null }, cache, policy, recomposed.recompositionMs)
+                    currentBaseBitmap?.takeIf { out.effectiveConfig.profile.scale > 1.0 || basePreprocessedPng != null },
+                    cache, policy, recomposed.recompositionMs, basePreprocessed = basePreprocessedPng)
                 runOnUiThread {
                     if (destroyed) {
                         out.bitmap.recycle(); previews.values.forEach { it.recycle() }; finalImage.recycle()
@@ -799,7 +800,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     importedHash
                 } finally { staging.delete() }
                 runOnUiThread {
-                    clearRunArtifacts()
+                    if (!preprocessingOnly) clearRunArtifacts()
                     model = storedModel(hash, block); modelHash = hash; loadedModelTile = block
                     status = "模型 SHA256: $hash"; controls(false)
                 }
@@ -938,78 +939,80 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         status = "正在执行${settings.preprocessing.label}…"
         lastReport = ""
         executor.execute {
-            var original: Bitmap? = null
-            var processed: Bitmap? = null
+            var base: Bitmap? = null
+            var enhanced: EnhancementRun? = null
+            var prepared: ExperimentalImagePreprocessing.ModelInput? = null
+            var enhancedPng: DiagnosticPng? = null
+            var inferenceOriginalPng: DiagnosticPng? = null
+            var previews: Map<String, Bitmap> = emptyMap()
             var before: Bitmap? = null
-            var after: Bitmap? = null
+            var enhancedPreview: Bitmap? = null
+            var published = false
             try {
-                val factor = if (settings.binarizationEnabled) profile.scale else 1.0
-                val decoded = decodeBase(uri, settings.maxEdge, factor)
-                val base = decoded.bitmap
-                original = base
+                val decoded = decodeBase(uri, settings.maxEdge, profile.scale)
+                val original = decoded.bitmap
+                base = original
                 if (cancelled.get()) throw CancellationException()
                 val start = android.os.SystemClock.elapsedRealtime()
-                val enhanced = if (settings.preprocessing == LabPreprocessing.COLOR_ENHANCEMENT) {
-                    enhanceDocument(base, settings.enhancement, cancelled::get)
-                } else null
-                val result = when (settings.preprocessing) {
-                    LabPreprocessing.NONE -> base
-                    LabPreprocessing.GAUSSIAN_BINARY -> ExperimentalImagePreprocessing.gaussian(base, profile)
-                    LabPreprocessing.COLOR_ENHANCEMENT -> checkNotNull(enhanced).bitmap
+                if (settings.preprocessing == LabPreprocessing.COLOR_ENHANCEMENT) {
+                    enhanced = enhanceDocument(original, settings.enhancement, cancelled::get)
                 }
-                processed = result
-                val elapsed = enhanced?.elapsedMs ?: (android.os.SystemClock.elapsedRealtime() - start)
+                val modelSource = enhanced?.bitmap ?: original
+                val stages = ExperimentalImagePreprocessing.prepare(modelSource, profile, settings.binarizationEnabled,
+                    settings.colorOptions(), cancelled::get)
+                prepared = stages
+                val elapsed = android.os.SystemClock.elapsedRealtime() - start
                 if (cancelled.get()) throw CancellationException()
-                val beforeImage = displayPreview(base)
-                before = beforeImage
-                val afterImage = if (result === base) beforeImage else displayPreview(result)
-                after = afterImage
+                val result = stages.modelInput
+                if (enhanced != null) {
+                    enhancedPng = DiagnosticPng.capture(cacheDir, modelSource)
+                    enhancedPreview = displayPreview(modelSource)
+                }
+                if (profile.scale != 1.0) {
+                    inferenceOriginalPng = DiagnosticPng.capture(cacheDir, stages.inferenceOriginal)
+                }
+                before = displayPreview(original)
+                previews = makeComparisonPreviews("input" to result,
+                    "original" to stages.inferenceOriginal.takeIf { stages.colorResult != null },
+                    "color" to stages.colorResult, "colorMask" to stages.colorMask)
+                stages.releaseInferenceOriginal()
                 val report = "仅执行预处理 · ${settings.preprocessing.label} · ${result.width}×${result.height} · ${elapsed}ms" +
                     (enhanced?.let { "\n${it.report}" } ?: "")
                 val metadata = org.json.JSONObject().apply {
                     put("schema_version", 1)
                     put("run_kind", "preprocessing_only")
-                    put("preprocessing_mode", settings.preprocessing.name)
                     put("preprocessing_ms", elapsed)
                     put("source_width", decoded.width)
                     put("source_height", decoded.height)
-                    put("base_width", base.width)
-                    put("base_height", base.height)
                     put("width", result.width)
                     put("height", result.height)
-                    if (settings.binarizationEnabled) {
-                        val scaledWindow = (profile.window * factor).roundToInt()
-                        val oddWindow = if (scaledWindow % 2 == 0) scaledWindow + 1 else scaledWindow
-                        put("window", if (profile.scaleWindow) oddWindow else profile.window)
-                        put("offset", profile.offset)
-                        put("scale", factor)
-                        put("interpolation", profile.interpolation.name)
-                    }
-                    if (enhanced != null) {
-                        put("color_enhancement", settings.enhancement.toJson())
-                        put("enhancement_sampled_native_heap_bytes", enhanced.sampledNativeBytes)
-                    }
+                    if (settings.binarizationEnabled) put("scale", profile.scale)
+                    recordPreprocessing(settings, profile, original, result.width, result.height, stages.effectiveWindow,
+                        stages.scaleMs, enhanced, stages.colorPreeraseMs)
+                    if (settings.binarizationEnabled && profile.scale == 1.0) put("interpolation", profile.interpolation.name)
                 }
-                val snapshot = PreprocessingResult(base, result, metadata, report)
+                val snapshot = PreprocessingResult(original, stages, enhancedPng, inferenceOriginalPng, metadata, report)
                 runOnUiThread {
                     if (destroyed || cancelled.get()) {
                         snapshot.close()
-                        beforeImage.recycle()
-                        if (afterImage !== beforeImage) afterImage.recycle()
+                        before?.recycle()
+                        enhancedPreview?.recycle()
+                        previews.values.forEach { it.recycle() }
                         if (!destroyed) { status = "预处理已取消"; controls(false) }
                         return@runOnUiThread
                     }
                     preprocessingResult = snapshot
-                    displayBase = beforeImage
-                    displayPreprocessed = afterImage
+                    comparisonPreviews = previews
+                    displayBase = before
+                    displayEnhanced = enhancedPreview
                     compareIndex = LabComparison.ORIGINAL_PREPROCESSED.ordinal
                     page = 1
                     lastReport = report
                     status = report
                     controls(false)
                 }
+                published = true
             } catch (failure: Throwable) {
-                listOfNotNull(original, processed, before, after).distinct().forEach { it.recycle() }
                 runOnUiThread {
                     if (destroyed) return@runOnUiThread
                     status = when (failure) {
@@ -1022,6 +1025,17 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     controls(false)
                 }
                 if (failure is Error && failure !is OutOfMemoryError && failure !is LinkageError) throw failure
+            } finally {
+                if (!published) {
+                    prepared?.close()
+                    base?.recycle()
+                    enhancedPng?.close()
+                    inferenceOriginalPng?.close()
+                    previews.values.forEach { it.recycle() }
+                    before?.recycle()
+                    enhancedPreview?.recycle()
+                }
+                enhanced?.bitmap?.recycle()
             }
         }
     }
@@ -1035,7 +1049,6 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val maxEdge = settings.maxEdge
         val profile = profileFor(settings) ?: return
         val factor = profile.scale
-        val method = profile.interpolation
         val enhance = settings.preprocessing == LabPreprocessing.COLOR_ENHANCEMENT
         val cores = settings.threads
         val chosen = backends[settings.backendIndex]
@@ -1045,8 +1058,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val reuse = settings.reuseSession
         val quality = QualityInferenceOptions(
             mirror = if (settings.mirror) MirrorEnhancement.HORIZONTAL_FLIP else MirrorEnhancement.NONE,
-            color = ColorPreeraseOptions(settings.useColorPreerase(), InkColors.entries[settings.colorIndex],
-                InkDetection.entries[settings.colorMethodIndex], settings.colorStrength, settings.colorDilation),
+            color = settings.colorOptions(),
             binarizationEnabled = settings.binarizationEnabled,
             halo = settings.halo
         )
@@ -1057,7 +1069,6 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         cancelled.set(false)
         clearRunArtifacts()
         selectedPolicy = policy
-        ensureComparison()
         if (repeat > 1) {
             benchmarkRequested = repeat
             benchmarkRounds = emptyList()
@@ -1080,11 +1091,6 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 val decoded = decodeBase(uri, maxEdge, factor)
                 val flattened = decoded.bitmap
                 baseImage = flattened
-                val basePreview = displayPreview(flattened)
-                runOnUiThread {
-                    currentBaseBitmap = flattened
-                    if (!destroyed) displayBase = basePreview else basePreview.recycle()
-                }
 
                 val runtime = RuntimeConfig(
                     selection = BackendSelection.EXPLICIT,
@@ -1118,8 +1124,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     } else null
                     val modelSource = enhanced?.bitmap ?: flattened
                     var enhancedPreview: Bitmap? = null
+                    var enhancedPng: DiagnosticPng? = null
+                    var pendingCache: RecomposableRestoration? = null
                     val (cache, out) = try {
-                        if (enhanced != null && index == repeat) enhancedPreview = displayPreview(modelSource)
                         val result = if (index == repeat) {
                             restorationEngine.restoreRecomposableWithPreviews(
                                 model = modelPkg, source = modelSource, profile = profile, runtime = runtime,
@@ -1128,6 +1135,12 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                                 progress = progress, onStatistics = { initialStats = it }
                             ) { kind, bitmap -> initialPreviews[kind] = bitmap }
                         } else null
+                        pendingCache = result
+                        if (enhanced != null && index == repeat) {
+                            if (cancelled.get()) throw CancellationException()
+                            enhancedPng = DiagnosticPng.capture(cacheDir, modelSource)
+                            enhancedPreview = displayPreview(modelSource)
+                        }
                         result to (result?.initialOutput ?: restorationEngine.restore(
                             model = modelPkg, source = modelSource, profile = profile, runtime = runtime,
                             experimental = experimental, cancelled = cancelled::get, progress = progress
@@ -1135,6 +1148,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     } catch (t: Throwable) {
                         initialPreviews.values.forEach { it.recycle() }
                         enhancedPreview?.recycle()
+                        enhancedPng?.close()
+                        pendingCache?.let { it.close(); it.initialOutput.bitmap.recycle() }
+                        capturedDiagnostics?.dispose()
                         throw t
                     } finally {
                         enhanced?.bitmap?.recycle()
@@ -1154,75 +1170,67 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                         runOnUiThread { lastReport = report }
                     } else {
                         val diag = checkNotNull(capturedDiagnostics)
-                        val cfg = out.effectiveConfig
-                        val report = if (repeat == 1) {
-                            "${roundLog}\n模型 SHA256: $modelHash"
-                        } else {
-                            partialReport("测试结束")
-                        }
-                        val display = if (repeat == 1) {
-                            report
-                        } else {
-                            RepeatBenchmark.summary(rounds, repeat) + "\n\n最后一轮\n${roundLog}\n模型 SHA256: $modelHash"
-                        }
-                        val parameters = org.json.JSONObject().apply {
-                            put("app_version", packageManager.getPackageInfo(packageName, 0).versionName)
-                            put("model_sha256", modelHash)
-                            put("source_width", decoded.width)
-                            put("source_height", decoded.height)
-                            put("requested_max_edge", maxEdge)
-                            put("tile", block)
-                            put("halo", settings.halo)
-                            put("preprocessing_mode", settings.preprocessing.name)
-                            put("binarization_enabled", settings.binarizationEnabled)
-                            if (enhanced != null) {
-                                put("color_enhancement", settings.enhancement.toJson())
-                                put("color_enhancement_ms", enhancementMs)
-                                put("enhancement_sampled_native_heap_bytes", enhanced.sampledNativeBytes)
-                                put("total_with_enhancement_ms", exec.totalMs + enhancementMs)
-                            }
-                            put("window", if (settings.binarizationEnabled) cfg.effectiveWindow else org.json.JSONObject.NULL)
-                            put("offset", if (settings.binarizationEnabled) profile.offset else org.json.JSONObject.NULL)
-                            put("base_width", flattened.width)
-                            put("base_height", flattened.height)
-                            put("inference_scale", factor)
-                            put("interpolation", if (factor == 1.0) "none" else method.name)
-                            put("requested_interpolation", method.name)
-                            put("scale_window", profile.scaleWindow)
-                            put("base_window", if (settings.binarizationEnabled) profile.window else org.json.JSONObject.NULL)
-                            put("scale_ms", exec.scaleMs)
-                            put("restore_grid_ms", exec.restoreGridMs)
-                            put("inference_width", cfg.inferenceWidth)
-                            put("inference_height", cfg.inferenceHeight)
-                            put("threads", cores)
-                            put("backend", chosen.name)
-                            put("strict", noFallback)
-                            put("blend", blendMode.name)
-                            put("sample_every", sampleEvery)
-                            put("reuse_session", reuse)
-                            put("repeat_requested", repeat)
-                            put("exported_round", index)
-                        }
                         val retainedResult = checkNotNull(cache)
                         var staticPreviews: Map<String, Bitmap> = emptyMap()
                         var finalPreview: Bitmap? = null
+                        var sourcePreview: Bitmap? = null
                         try {
+                            val cfg = out.effectiveConfig
+                            val report = if (repeat == 1) {
+                                "${roundLog}\n模型 SHA256: $modelHash"
+                            } else {
+                                partialReport("测试结束")
+                            }
+                            val display = if (repeat == 1) {
+                                report
+                            } else {
+                                RepeatBenchmark.summary(rounds, repeat) + "\n\n最后一轮\n${roundLog}\n模型 SHA256: $modelHash"
+                            }
+                            val parameters = org.json.JSONObject().apply {
+                                put("app_version", packageManager.getPackageInfo(packageName, 0).versionName)
+                                put("model_sha256", modelHash)
+                                put("source_width", decoded.width)
+                                put("source_height", decoded.height)
+                                put("requested_max_edge", maxEdge)
+                                put("tile", block)
+                                put("halo", settings.halo)
+                                recordPreprocessing(settings, profile, flattened, cfg.inferenceWidth, cfg.inferenceHeight,
+                                    cfg.effectiveWindow, exec.scaleMs, enhanced, diag.colorPreeraseMs)
+                                if (enhanced != null) put("total_with_enhancement_ms", exec.totalMs + enhancementMs)
+                                put("restore_grid_ms", exec.restoreGridMs)
+                                put("threads", cores)
+                                put("backend", chosen.name)
+                                put("strict", noFallback)
+                                put("blend", blendMode.name)
+                                put("sample_every", sampleEvery)
+                                put("reuse_session", reuse)
+                                put("repeat_requested", repeat)
+                                put("exported_round", index)
+                            }
                             val images = initialPreviews.getValue(QualityImage.COMPOSED) to initialPreviews.getValue(QualityImage.THRESHOLD_MASK)
-                            val comparisons = makeComparisonPreviews(diag)
+                            val comparisons = makeComparisonPreviews("input" to diag.modelInput, "raw" to diag.inferenceRaw,
+                                "original" to diag.inferenceOriginal.takeIf { diag.colorResult != null },
+                                "score" to diag.score, "color" to diag.colorResult, "colorMask" to diag.colorMask)
                             staticPreviews = comparisons
                             val finalImage = displayPreview(out.bitmap)
                             finalPreview = finalImage
+                            val basePreview = displayPreview(flattened)
+                            sourcePreview = basePreview
                             val snapshot = DiagnosticExport(
                                 output = out, diagnostics = diag, parameters = parameters, report = report,
                                 baseOriginal = if (factor > 1.0 || enhance) flattened else null,
-                                retained = retainedResult, composition = policy
+                                retained = retainedResult, composition = policy, basePreprocessed = enhancedPng
                             )
                             runOnUiThread {
-                                if (destroyed) {
+                                if (destroyed || cancelled.get()) {
                                     retainedResult.close(); diag.dispose(); out.bitmap.recycle()
                                     initialPreviews.values.forEach { it.recycle() }
                                     comparisons.values.forEach { it.recycle() }; finalImage.recycle()
+                                    basePreview.recycle()
+                                    flattened.recycle()
                                     enhancedPreview?.recycle()
+                                    enhancedPng?.close()
+                                    if (!destroyed) { status = "处理已取消"; controls(false) }
                                     return@runOnUiThread
                                 }
                                 retained = retainedResult
@@ -1236,18 +1244,25 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                                 diagnostics = diag
                                 diagnosticExport = snapshot
                                 output = out
+                                currentBaseBitmap = flattened
+                                displayBase = basePreview
                                 displayFinal = finalImage
-                                displayPreprocessed = enhancedPreview
+                                displayEnhanced = enhancedPreview
+                                basePreprocessedPng = enhancedPng
+                                ensureComparison()
                                 if (repeat == 1) page = 1
                                 lastReport = report
                                 status = display
                                 controls(false)
                             }
+                            baseImage = null
                         } catch (t: Throwable) {
                             retainedResult.close(); diag.dispose(); out.bitmap.recycle()
                             initialPreviews.values.forEach { it.recycle() }
                             staticPreviews.values.forEach { it.recycle() }; finalPreview?.recycle()
+                            sourcePreview?.recycle()
                             enhancedPreview?.recycle()
+                            enhancedPng?.close()
                             throw t
                         }
                     }
@@ -1262,23 +1277,22 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 val details = "处理结束: ${e.message}" + if (chosen == Backend.GPU || chosen == Backend.NPU) "\n" + BackendDiagnostics.nativeLogs(since) else ""
                 val report = partialReport(details)
                 runOnUiThread {
-                    if (currentBaseBitmap == null) baseImage?.recycle()
                     lastReport = report; status = report; controls(false)
                 }
             } catch (e: OutOfMemoryError) {
                 runCatching { restorationEngine.releaseSession() }
                 val report = partialReport("内存不足，请选择更小的图像/分块")
                 runOnUiThread {
-                    if (currentBaseBitmap == null) baseImage?.recycle()
                     lastReport = report; status = report; controls(false)
                 }
             } catch (e: LinkageError) {
                 runCatching { restorationEngine.releaseSession() }
                 val report = partialReport("原生库加载失败: ${e.message}")
                 runOnUiThread {
-                    if (currentBaseBitmap == null) baseImage?.recycle()
                     lastReport = report; status = report; controls(false)
                 }
+            } finally {
+                baseImage?.recycle()
             }
         }
     }
