@@ -77,6 +77,7 @@ Acceptance evidence: <record or report reference>
 - `engine-v1.0.0-rc1` 个人自用固定基线档案见 [docs/releases/engine-v1.0.0-rc1.md](releases/engine-v1.0.0-rc1.md)（已通过主 App 真机 QNN HTP 冒烟可用确认，供主仓钉死版本以隔离后续 Lab 实验）。
 - `engine-v1.0.0-rc2` 局部修整二值化参照与显式白底值验收档案见 [docs/releases/engine-v1.0.0-rc2.md](releases/engine-v1.0.0-rc2.md)（基于 PR #16 候选 `438a383`，经主 App PR #27 `vc1131` 真机验收通过后冻结）。
 - `engine-v1.0.0-rc3` 画质调节与免重新推理正式公开 API 验收档案见 [docs/releases/engine-v1.0.0-rc3.md](releases/engine-v1.0.0-rc3.md)（基于 PR #26 候选 `4179c82`，经主 App PR #45 `vc2031` 真机联合验收通过后冻结）。
+- `engine-v1.0.0-rc4` 可选二值化正式公开 API 验收档案见 [docs/releases/engine-v1.0.0-rc4.md](releases/engine-v1.0.0-rc4.md)（基于 PR #29 候选 `355783a`，经主 App PR #48 `vc2131` 真机联合验收通过后冻结）。
 - ARM64 真机连续 10 轮量化耗时/PSS/画质对比（OpenCV 4.12.0 与 `OutputGrid.restoreToInput` 正式 `engine-v1.0.0` 冻结项）：后续按需补测。
 - 缩回输入网格插值候选（Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）：列为后续独立画质实验项，不在本次契约冻结中变更算子。
 - QNN Runtime 与 STRnet2 权重实际使用许可分别审核（见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)），仍有未确认事项；不公开分发受限制品，不以公众发行授权阻塞许可允许的开发。
