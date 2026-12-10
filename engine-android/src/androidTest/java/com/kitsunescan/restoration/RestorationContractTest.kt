@@ -98,6 +98,73 @@ class RestorationContractTest {
     }
 
     @Test
+    fun formalOptionalBinarizationMatchesExperimentalAndPreservesDefaultReference() {
+        val source = Bitmap.createBitmap(25, 23, Bitmap.Config.ARGB_8888)
+        for (y in 0 until source.height) for (x in 0 until source.width) {
+            source.setPixel(x, y, android.graphics.Color.rgb(90 + x * 3, 120 + y * 4, 210 - x))
+        }
+        val model = copyAssetModel("strnet2-256.onnx", "formal-optional-binarization.onnx")
+        try {
+            AndroidRestorationEngine().use { engine ->
+                val runtime = RuntimeConfig(threads = 2)
+                for (scale in listOf(1.0, 1.5)) {
+                    val profile = ProcessingProfile(scale = scale)
+                    val legacy = engine.restore(model, source, profile, runtime, { false }, { _, _ -> })
+                    try {
+                        assertTrue(legacy.effectiveConfig.binarizationEnabled)
+                        val legacyReference = checkNotNull(legacy.binaryReference).openStream().use { it.readBytes() }
+                        assertArrayEquals("KBR1".toByteArray(Charsets.US_ASCII), legacyReference.copyOfRange(0, 4))
+                        val legacyWhite = checkNotNull(legacy.whiteBackground)
+                        assertTrue(legacyWhite in 0..255)
+                        for (enabled in listOf(false, true)) {
+                            val options = RestorationOptions(binarizationEnabled = enabled)
+                            val experimental = ExperimentalRestorationOptions(
+                                quality = QualityInferenceOptions(binarizationEnabled = enabled))
+                            fun checkOutput(out: RestorationOutput) {
+                                assertEquals(source.width, out.bitmap.width)
+                                assertEquals(source.height, out.bitmap.height)
+                                assertEquals(enabled, out.effectiveConfig.binarizationEnabled)
+                                if (enabled) {
+                                    assertArrayEquals(legacyReference, checkNotNull(out.binaryReference).openStream().use { it.readBytes() })
+                                    assertEquals(legacyWhite, out.whiteBackground)
+                                    assertTrue(legacy.bitmap.sameAs(out.bitmap))
+                                } else {
+                                    assertNull(out.binaryReference)
+                                    assertNull(out.whiteBackground)
+                                }
+                            }
+                            val one = engine.restore(model, source, profile, runtime, options = options)
+                            try {
+                                checkOutput(one)
+                                val reference = engine.restore(model, source, profile, runtime, experimental = experimental)
+                                try {
+                                    checkOutput(reference)
+                                    assertTrue(one.bitmap.sameAs(reference.bitmap))
+                                } finally { reference.bitmap.recycle() }
+                                val snapshot = engine.restoreRecomposable(model, source, profile, runtime, options = options)
+                                try {
+                                    checkOutput(snapshot.initialOutput)
+                                    assertTrue(one.bitmap.sameAs(snapshot.initialOutput.bitmap))
+                                    val experimentalSnapshot = engine.restoreRecomposable(model, source, profile, runtime, experimental = experimental)
+                                    try {
+                                        checkOutput(experimentalSnapshot.initialOutput)
+                                        assertTrue(snapshot.initialOutput.bitmap.sameAs(experimentalSnapshot.initialOutput.bitmap))
+                                        val adjusted = snapshot.recompose(options.composition).output
+                                        try {
+                                            checkOutput(adjusted)
+                                            assertTrue(one.bitmap.sameAs(adjusted.bitmap))
+                                        } finally { adjusted.bitmap.recycle() }
+                                    } finally { experimentalSnapshot.close(); experimentalSnapshot.initialOutput.bitmap.recycle() }
+                                } finally { snapshot.close(); snapshot.initialOutput.bitmap.recycle() }
+                            } finally { one.bitmap.recycle() }
+                        }
+                    } finally { legacy.bitmap.recycle() }
+                }
+            }
+        } finally { model.file.delete(); source.recycle() }
+    }
+
+    @Test
     fun allScalesUnconditionallyRestoreExactInputGridDimensions() {
         val source = decodeSource("256-source.png")
         val model = copyAssetModel("strnet2-256.onnx", "contract-scales.onnx")

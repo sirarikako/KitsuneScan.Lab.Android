@@ -19,6 +19,7 @@ import com.kitsunescan.restoration.Backend
 import com.kitsunescan.restoration.BackendRequest
 import com.kitsunescan.restoration.BackendSelection
 import com.kitsunescan.restoration.ContentProtectionStrategy
+import com.kitsunescan.restoration.EffectiveConfig
 import com.kitsunescan.restoration.EngineIdentity
 import com.kitsunescan.restoration.LifecycleSignal
 import com.kitsunescan.restoration.ModelCapabilities
@@ -62,6 +63,11 @@ class ProductionContractApiTest {
         assertEquals(listOf(MirrorEnhancement.NONE, MirrorEnhancement.HORIZONTAL_FLIP), MirrorEnhancement.entries.toList())
         assertEquals(MirrorEnhancement.NONE, RestorationOptions().mirror)
         assertEquals(QualityComposition(), RestorationOptions().composition)
+        assertTrue(RestorationOptions().binarizationEnabled)
+        assertEquals(false, RestorationOptions(binarizationEnabled = false).binarizationEnabled)
+        val effective = EffectiveConfig(defaults, RuntimeConfig(), 256, 24, 24, 24, 24, 101)
+        assertTrue(effective.binarizationEnabled)
+        assertEquals(false, effective.copy(binarizationEnabled = false).binarizationEnabled)
         assertEquals(12, ResidualCleanupOptions(maxNeighborDistance = 12).maxNeighborDistance)
         try {
             ResidualCleanupOptions(maxNeighborDistance = 13)
@@ -73,6 +79,7 @@ class ProductionContractApiTest {
             residualCleanup = ResidualCleanupOptions(enabled = true, maxNeighborDistance = 12),
             noiseCleanup = NoiseCleanupOptions(enabled = true, maxNeighborDistance = 12))
         val options = RestorationOptions(MirrorEnhancement.HORIZONTAL_FLIP, composition)
+        assertTrue(options.binarizationEnabled)
         assertTrue(options.composition.hasMaskExpansion)
         assertTrue(options.composition.hasSpatialPostprocessing)
         assertEquals(0, options.composition.effectiveDilationRadius)
@@ -85,12 +92,13 @@ class ProductionContractApiTest {
         val profile = ProcessingProfile()
         val runtime = RuntimeConfig()
         val old: RestorationOutput = engine.restore(model, source, profile, runtime, { false }, { _, _ -> })
-        val options = RestorationOptions()
+        val options = RestorationOptions(binarizationEnabled = false)
         val one: RestorationOutput = engine.restore(model, source, profile, runtime, options = options)
         val minimal: RecomposableRestoration = engine.restoreRecomposable(model, source)
         val four: RecomposableRestoration = engine.restoreRecomposable(model, source, profile, runtime)
         val snapshot: RecomposableRestoration = engine.restoreRecomposable(model, source, profile, runtime, options)
         val initial: RestorationOutput = snapshot.initialOutput
+        val actualBinarization: Boolean = initial.effectiveConfig.binarizationEnabled
         val policy: QualityComposition = snapshot.initialComposition
         val output: RecompositionOutput = snapshot.recompose(policy)
         val preview = snapshot.copyComposedPreview(policy)

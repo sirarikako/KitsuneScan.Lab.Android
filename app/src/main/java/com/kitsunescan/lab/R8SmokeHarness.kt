@@ -50,6 +50,13 @@ object R8SmokeHarness {
                 try { check(preview.width > 0 && preview.height > 0) } finally { preview.recycle() }
             } finally { snapshot.close(); snapshot.initialOutput.bitmap.recycle() }
         } finally { one.bitmap.recycle() }
+
+        val rgb = engine.restore(model, source, profile, runtime, options = RestorationOptions(binarizationEnabled = false))
+        try {
+            check(rgb.bitmap.width == source.width && rgb.bitmap.height == source.height)
+            check(rgb.binaryReference == null && rgb.whiteBackground == null)
+            check(!rgb.effectiveConfig.binarizationEnabled)
+        } finally { rgb.bitmap.recycle() }
     }
 
     @OptIn(ExperimentalRestorationApi::class)
