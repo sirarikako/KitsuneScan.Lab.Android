@@ -65,6 +65,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // The separate instrumentation APK calls shared tracing APIs by their original names.
+            // Preserve them only in the minified target used by the R8 smoke test.
+            if (r8Test) proguardFiles("r8-smoke-proguard-rules.pro")
         }
     }
     testBuildType = if (r8Test) "release" else "debug"
