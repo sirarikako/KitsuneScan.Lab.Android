@@ -24,8 +24,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 internal enum class LabComparison(val label: String) {
-    INPUT_COMPOSED("二值模型输入 / 当前合成结果"),
-    INPUT_RAW("二值模型输入 / AI 原始结果"),
+    INPUT_COMPOSED("模型输入 / 当前合成结果"),
+    INPUT_RAW("模型输入 / AI 原始结果"),
     RAW_COMPOSED("AI 原始结果 / 当前合成结果"),
     ORIGINAL_COLOR("彩色原图 / 彩笔预擦除"),
     SCORE_THRESHOLD("手写分数 / 阈值掩膜"),
@@ -33,9 +33,9 @@ internal enum class LabComparison(val label: String) {
     BASE_FINAL("基础原图 / 最终输出"),
     THRESHOLD_EXPANDED("原始阈值掩膜 / 处理后掩膜"),
     SCORE_HARD("手写分数 / 强制擦白掩膜"),
-    INPUT_ERASED("二值模型输入 / 实际擦除掩膜"),
-    INPUT_RESIDUAL("二值模型输入 / 残留笔画清理掩膜"),
-    INPUT_NOISE("二值模型输入 / 小噪点清理掩膜");
+    INPUT_ERASED("模型输入 / 实际擦除掩膜"),
+    INPUT_RESIDUAL("模型输入 / 残留笔画清理掩膜"),
+    INPUT_NOISE("模型输入 / 小噪点清理掩膜");
 
     fun dragPreviewKinds(): List<QualityImage> = when (this) {
         INPUT_COMPOSED, RAW_COMPOSED -> listOf(QualityImage.COMPOSED)
@@ -67,6 +67,7 @@ internal data class LabConfig(
     val sampleEvery: Int = 8,
     val reuseSession: Boolean = true,
     val threads: Int = 4,
+    val binarizationEnabled: Boolean = true,
 )
 
 internal data class LabGrid(val sourceWidth: Int, val sourceHeight: Int, val baseWidth: Int, val baseHeight: Int,
@@ -841,9 +842,10 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val maxEdge = settings.maxEdge
         val factor = ProcessingProfile.SUPPORTED_SCALES[settings.scaleIndex]
         val method = ScaleInterpolation.entries[settings.interpolationIndex]
-        val adjustWindow = settings.scaleWindow
-        val win = settings.window.toIntOrNull()
-        val off = settings.offset.toIntOrNull()
+        val adjustWindow = settings.binarizationEnabled && settings.scaleWindow
+        // Inactive threshold parameters must not block the RGB experiment.
+        val win = if (settings.binarizationEnabled) settings.window.toIntOrNull() else 101
+        val off = if (settings.binarizationEnabled) settings.offset.toIntOrNull() else 10
         if (win == null || win !in 11..151 || win % 2 == 0 || off == null || off !in 0..30) {
             status = "窗口须为11–151奇数；偏移0–30"; return
         }
@@ -856,7 +858,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val quality = QualityInferenceOptions(
             mirror = if (settings.mirror) MirrorEnhancement.HORIZONTAL_FLIP else MirrorEnhancement.NONE,
             color = ColorPreeraseOptions(settings.colorEnabled, InkColors.entries[settings.colorIndex],
-                InkDetection.entries[settings.colorMethodIndex], settings.colorStrength, settings.colorDilation)
+                InkDetection.entries[settings.colorMethodIndex], settings.colorStrength, settings.colorDilation),
+            binarizationEnabled = settings.binarizationEnabled
         )
         val policy = selectedComposition()
         if (repeat > 1 && !reuse) {
@@ -991,15 +994,16 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                             put("source_height", decodedHeight)
                             put("requested_max_edge", maxEdge)
                             put("tile", block)
-                            put("window", cfg.effectiveWindow)
-                            put("offset", off)
+                            put("binarization_enabled", settings.binarizationEnabled)
+                            put("window", if (settings.binarizationEnabled) cfg.effectiveWindow else org.json.JSONObject.NULL)
+                            put("offset", if (settings.binarizationEnabled) off else org.json.JSONObject.NULL)
                             put("base_width", flattened.width)
                             put("base_height", flattened.height)
                             put("inference_scale", factor)
                             put("interpolation", if (factor == 1.0) "none" else method.name)
                             put("requested_interpolation", method.name)
                             put("scale_window", adjustWindow)
-                            put("base_window", win)
+                            put("base_window", if (settings.binarizationEnabled) win else org.json.JSONObject.NULL)
                             put("scale_ms", exec.scaleMs)
                             put("restore_grid_ms", exec.restoreGridMs)
                             put("inference_width", cfg.inferenceWidth)

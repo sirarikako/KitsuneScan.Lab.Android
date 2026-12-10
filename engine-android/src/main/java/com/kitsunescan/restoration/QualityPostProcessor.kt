@@ -20,7 +20,8 @@ internal class QualityEvaluation(
     private val height: Int,
     private val policy: QualityComposition,
     private val cancelled: () -> Boolean,
-    dilate: (ByteArray, Int, Int, Int) -> Unit = ::dilateAiMask
+    dilate: (ByteArray, Int, Int, Int) -> Unit = ::dilateAiMask,
+    private val rgbInput: IntArray? = null
 ) {
     private fun checkCancelled() { if (cancelled()) throw CancellationException("已取消") }
     private val replacementExpanded: ByteArray?
@@ -109,7 +110,7 @@ internal class QualityEvaluation(
     private fun expanded(i: Int): Boolean =
         (replacementExpanded?.let { it[i] != 0.toByte() } ?: false) ||
             (hardExpanded?.let { it[i] != 0.toByte() } ?: false)
-    private fun base(i: Int): Int = QualityAlgorithms.gray(binary[i].toInt() and 255)
+    private fun base(i: Int): Int = rgbInput?.get(i) ?: QualityAlgorithms.gray(binary[i].toInt() and 255)
     private fun baseComposed(i: Int): Int {
         if (!policy.hasMaskExpansion) return QualityAlgorithms.composePixel(base(i), restored[i], score[i], policy)
         return when {
@@ -132,8 +133,8 @@ internal class QualityEvaluation(
         QualityImage.REPLACEMENT_MASK -> maskPixel(replacement(i))
         QualityImage.HARD_ERASE_MASK -> maskPixel(hard(i))
         QualityImage.EXPANDED_MASK -> maskPixel(expanded(i))
-        QualityImage.ACTUAL_ERASED_MASK -> maskPixel(binary[i] == 0.toByte() && !ink(i))
-        QualityImage.ADDED_INK_MASK -> maskPixel(binary[i] != 0.toByte() && ink(i))
+        QualityImage.ACTUAL_ERASED_MASK -> maskPixel(QualityAlgorithms.isInputInk(binary[i]) && !ink(i))
+        QualityImage.ADDED_INK_MASK -> maskPixel(!QualityAlgorithms.isInputInk(binary[i]) && ink(i))
         QualityImage.EFFECTIVE_MASK -> maskPixel(replacement(i) || hard(i))
         QualityImage.RESIDUAL_CLEANUP_MASK -> maskPixel(cleaned(i, 1))
         QualityImage.NOISE_CLEANUP_MASK -> maskPixel(cleaned(i, 2))
@@ -168,7 +169,7 @@ internal class QualityEvaluation(
         for (y in 0 until height) {
             checkCancelled()
             for (i in y * width until (y + 1) * width) {
-                val before = binary[i] == 0.toByte()
+                val before = QualityAlgorithms.isInputInk(binary[i])
                 val after = ink(i)
                 if (before) original++
                 if (after) remaining++

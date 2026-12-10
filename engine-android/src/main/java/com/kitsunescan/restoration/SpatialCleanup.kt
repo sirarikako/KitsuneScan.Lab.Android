@@ -22,7 +22,7 @@ internal object SpatialCleanup {
         val y = i / width
         for (ny in maxOf(0, y-1)..minOf(height-1, y+1)) {
             for (nx in maxOf(0, x-1)..minOf(width-1, x+1)) {
-                if (binary[ny*width+nx] == 0.toByte()) return true
+                if (QualityAlgorithms.isInputInk(binary[ny*width+nx])) return true
             }
         }
         return false
@@ -69,7 +69,7 @@ internal object SpatialCleanup {
         for (y in 0 until height) {
             check(cancelled)
             for (i in y*width until (y+1)*width) {
-                if (binary[i] == 0.toByte() && QualityAlgorithms.luma(restored[i]) >= QualityAlgorithms.INK_LUMA_THRESHOLD) {
+                if (QualityAlgorithms.isInputInk(binary[i]) && QualityAlgorithms.luma(restored[i]) >= QualityAlgorithms.INK_LUMA_THRESHOLD) {
                     state[i] = 1
                     val x = i-y*width
                     minX = minOf(minX, x); maxX = maxOf(maxX, x)
