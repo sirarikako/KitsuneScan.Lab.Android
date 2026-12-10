@@ -49,6 +49,7 @@ internal enum class LabComparison(val label: String) {
 
 internal data class LabConfig(
     val importTile: Int = 512,
+    val halo: Int = QualityInferenceOptions.DEFAULT_HALO,
     val maxEdge: Int = 0,
     val scaleIndex: Int = 0,
     val interpolationIndex: Int = 0,
@@ -259,7 +260,12 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     val grid: LabGrid? get() = sourceSize?.let { (w, h) ->
         labGrid(w, h, config.maxEdge, ProcessingProfile.SUPPORTED_SCALES[config.scaleIndex])
     }
-    val canRun get() = editable && unavailableSavedBackend == null && loadedModelTile != null && sourceSize != null && grid?.valid == true
+    val haloOptions: List<Int> get() {
+        val tile = loadedModelTile ?: return QualityInferenceOptions.SUPPORTED_HALOS
+        return QualityInferenceOptions.SUPPORTED_HALOS.filter { it < tile / 2 }
+    }
+    val canRun get() = editable && unavailableSavedBackend == null && loadedModelTile != null &&
+        config.halo in haloOptions && sourceSize != null && grid?.valid == true
     val canAdjust get() = (!busy || recomposing) && hasCache && !destroyed
     val comparisonNames = LabComparison.entries.map { it.label }
     val availableComparisons get() = LabComparison.entries.filter {
@@ -859,7 +865,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             mirror = if (settings.mirror) MirrorEnhancement.HORIZONTAL_FLIP else MirrorEnhancement.NONE,
             color = ColorPreeraseOptions(settings.colorEnabled, InkColors.entries[settings.colorIndex],
                 InkDetection.entries[settings.colorMethodIndex], settings.colorStrength, settings.colorDilation),
-            binarizationEnabled = settings.binarizationEnabled
+            binarizationEnabled = settings.binarizationEnabled,
+            halo = settings.halo
         )
         val policy = selectedComposition()
         if (repeat > 1 && !reuse) {
@@ -994,6 +1001,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                             put("source_height", decodedHeight)
                             put("requested_max_edge", maxEdge)
                             put("tile", block)
+                            put("halo", settings.halo)
                             put("binarization_enabled", settings.binarizationEnabled)
                             put("window", if (settings.binarizationEnabled) cfg.effectiveWindow else org.json.JSONObject.NULL)
                             put("offset", if (settings.binarizationEnabled) off else org.json.JSONObject.NULL)

@@ -222,8 +222,14 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                     Text("直接使用 RGB 图像进行推理（实验模式）；保留其他预处理。", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Group("04 AI 推理", if (c.mirror) "水平镜像双次推理" else "单次推理", false) {
+            Group("04 AI 推理", "Halo ${c.halo} · " + if (c.mirror) "水平镜像双次推理" else "单次推理", false) {
                 Text("模型分块：${vm.loadedModelTile ?: "未加载"}（模型管理中设置）")
+                Choice("分块 Halo（像素）", c.halo, vm.haloOptions.map { it to "$it" }, enabled) { v ->
+                    vm.updateConfig { it.copy(halo = v) }
+                }
+                if (c.halo !in vm.haloOptions) {
+                    Text("Halo ${c.halo} 不适用于当前分块，请重新选择。", color = MaterialTheme.colorScheme.error)
+                }
                 Toggle("水平镜像双次推理", c.mirror, enabled) { v -> vm.updateConfig { it.copy(mirror = v) } }
             }
             val backendOverride = vm.unavailableSavedBackend?.let { "上次：${it}（不可用，请重选）" }

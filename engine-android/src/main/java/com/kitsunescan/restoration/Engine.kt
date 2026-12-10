@@ -70,9 +70,9 @@ internal object Engine {
         val h = source.height
         require(w.toLong() * h <= InferenceScaleAdapter.MAX_PIXELS) { "P0 上限 1200 万像素，请缩小处理尺寸" }
         val n = w * h
-        val step = Tiles.step(tile)
+        val halo = quality.halo
+        val step = Tiles.step(tile, halo)
         val margin = Tiles.MARGIN
-        val halo = Tiles.HALO
         fun check() {
             if (cancelled()) throw CancellationException("已取消")
         }
@@ -185,7 +185,7 @@ internal object Engine {
         val flippedScores = if (mirrored) FloatArray(patch.size) else null
         val weights = FloatArray(bandHeight) { Tiles.weight(it, step) }
         val direct = ByteBuffer.allocateDirect(patch.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        val total = Tiles.count(w, h, tile)
+        val total = Tiles.count(w, h, tile, halo)
         var done = 0
         val cache = sessionCache ?: SessionCache()
         try {
@@ -264,9 +264,9 @@ internal object Engine {
                                 val blendStart = SystemClock.elapsedRealtimeNanos()
                                 if (!mirrored) {
                                     when (blendMode) {
-                                        BlendMode.CLASSIC -> NativeBlend.classic(band, rf, mf, w, h, x, y, tile)
-                                        BlendMode.BULK -> TileBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile)
-                                        BlendMode.NATIVE -> NativeBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile)
+                                        BlendMode.CLASSIC -> NativeBlend.classic(band, rf, mf, w, h, x, y, tile, halo = halo)
+                                        BlendMode.BULK -> TileBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, halo = halo)
+                                        BlendMode.NATIVE -> NativeBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, halo = halo)
                                     }
                                     blendNanos += SystemClock.elapsedRealtimeNanos() - blendStart
                                 }
@@ -302,9 +302,9 @@ internal object Engine {
                                 val mergeStart = SystemClock.elapsedRealtimeNanos()
                                 QualityAlgorithms.mergeMirrored(restored, scores, checkNotNull(flippedRestored), checkNotNull(flippedScores), tile, tile)
                                 when (blendMode) {
-                                    BlendMode.CLASSIC -> NativeBlend.classic(band, java.nio.FloatBuffer.wrap(restored), java.nio.FloatBuffer.wrap(scores), w, h, x, y, tile, reducedScores = true)
-                                    BlendMode.BULK -> TileBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, reducedScores = true)
-                                    BlendMode.NATIVE -> NativeBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, reducedScores = true)
+                                    BlendMode.CLASSIC -> NativeBlend.classic(band, java.nio.FloatBuffer.wrap(restored), java.nio.FloatBuffer.wrap(scores), w, h, x, y, tile, reducedScores = true, halo = halo)
+                                    BlendMode.BULK -> TileBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, reducedScores = true, halo = halo)
+                                    BlendMode.NATIVE -> NativeBlend.accumulate(band, restored, scores, weights, w, h, x, y, tile, reducedScores = true, halo = halo)
                                 }
                                 blendNanos += SystemClock.elapsedRealtimeNanos() - mergeStart
                             }

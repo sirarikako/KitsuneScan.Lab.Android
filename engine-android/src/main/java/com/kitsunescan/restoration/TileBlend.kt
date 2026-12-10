@@ -7,11 +7,10 @@ import kotlin.math.min
 internal object TileBlend {
     fun accumulate(
         band:FloatArray, rgb:FloatArray, scores:FloatArray, weights:FloatArray,
-        width:Int, height:Int, x:Int, y:Int, tile:Int, reducedScores: Boolean = false
+        width:Int, height:Int, x:Int, y:Int, tile:Int, reducedScores: Boolean = false, halo: Int = Tiles.HALO
     ) {
-        val step=Tiles.step(tile)
+        val step=Tiles.step(tile, halo)
         val margin=Tiles.MARGIN
-        val halo=Tiles.HALO
         val area=tile*tile
         require(rgb.size==3*area && scores.size==3*area)
         require(weights.size==step+2*margin && band.size==width*weights.size*5)

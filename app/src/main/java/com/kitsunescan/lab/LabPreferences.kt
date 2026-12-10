@@ -20,6 +20,7 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
         val o = j.optString("offset", d.offset).toIntOrNull()?.takeIf { it in 0..30 }
         return d.copy(
             importTile = number("importTile", d.importTile, listOf(256, 512)),
+            halo = number("halo", d.halo, QualityInferenceOptions.SUPPORTED_HALOS),
             maxEdge = number("maxEdge", d.maxEdge, listOf(0, 1200, 1600, 2400)),
             scaleIndex = index("scale", ProcessingProfile.SUPPORTED_SCALES.map { it.toString() }, d.scaleIndex),
             interpolationIndex = index("interpolation", ScaleInterpolation.entries.map { it.name }, d.interpolationIndex),
@@ -49,6 +50,7 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
         val old = read()
         val j = JSONObject().apply {
             put("importTile", c.importTile)
+            put("halo", c.halo)
             put("maxEdge", c.maxEdge)
             put("scale", ProcessingProfile.SUPPORTED_SCALES[c.scaleIndex].toString())
             put("interpolation", ScaleInterpolation.entries[c.interpolationIndex].name)
