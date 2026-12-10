@@ -200,7 +200,7 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                     if (!g.valid) Text("超过1200万像素，请降低倍率或基础最长边", color = MaterialTheme.colorScheme.error)
                 } ?: Text("选择图片后显示尺寸与像素上限。")
             }
-            Group("03 图像预处理", "高斯 ${c.window} / ${c.offset} · 彩笔${if (c.colorEnabled) "开启" else "关闭"}", true) {
+            Group("03 图像预处理", "${if (c.binarizationEnabled) "高斯 ${c.window} / ${c.offset}" else "二值化关闭"} · 彩笔${if (c.colorEnabled) "开启" else "关闭"}", true) {
                 Toggle("彩笔预擦除（可能擦除彩色印刷内容）", c.colorEnabled, enabled) { v -> vm.updateConfig { it.copy(colorEnabled = v) } }
                 if (c.colorEnabled) {
                     Choice("彩笔颜色", c.colorIndex, listOf(0 to "红色", 1 to "蓝色", 2 to "红蓝"), enabled) { v -> vm.updateConfig { it.copy(colorIndex = v) } }
@@ -211,12 +211,16 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                     Choice("彩笔掩膜扩张（推理像素）", c.colorDilation, (0..3).map { it to "$it px" }, enabled) { v -> vm.updateConfig { it.copy(colorDilation = v) } }
                 }
                 HorizontalDivider()
-                Text("高斯自适应二值化", style = MaterialTheme.typography.titleSmall)
+                Toggle("高斯自适应二值化", c.binarizationEnabled, enabled) { v -> vm.updateConfig { it.copy(binarizationEnabled = v) } }
+                if (c.binarizationEnabled) {
                 OutlinedTextField(c.window, { v -> vm.updateConfig { it.copy(window = v) } }, enabled = enabled, singleLine = true,
                     label = { Text("局部窗口（11–151 奇数）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(c.offset, { v -> vm.updateConfig { it.copy(offset = v) } }, enabled = enabled, singleLine = true,
                     label = { Text("二值化偏移（0–30）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 Toggle("高斯窗口随推理倍率调整", c.scaleWindow, enabled) { v -> vm.updateConfig { it.copy(scaleWindow = v) } }
+                } else {
+                    Text("直接使用 RGB 图像进行推理（实验模式）；保留其他预处理。", style = MaterialTheme.typography.bodySmall)
+                }
             }
             Group("04 AI 推理", if (c.mirror) "水平镜像双次推理" else "单次推理", false) {
                 Text("模型分块：${vm.loadedModelTile ?: "未加载"}（模型管理中设置）")

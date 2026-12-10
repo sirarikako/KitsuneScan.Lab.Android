@@ -61,7 +61,8 @@ class LabPreferencesTest {
         prefs.edit().clear().commit()
         try {
             val backends = listOf(Backend.CPU, Backend.NPU)
-            val original = LabConfig(importTile = 256, maxEdge = 1600, scaleIndex = 2,
+            assertTrue(LabPreferences(prefs).load(backends).binarizationEnabled)
+            val original = LabConfig(importTile = 256, maxEdge = 1600, scaleIndex = 2, binarizationEnabled = false,
                 interpolationIndex = 1, scaleWindow = true, window = "71", offset = "17", mirror = true,
                 colorEnabled = true, colorIndex = 0, colorMethodIndex = 1, colorStrength = 76,
                 colorDilation = 2, backendIndex = 1, strict = true, blendIndex = 1,

@@ -32,6 +32,7 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
   - `BlendMode` 对照、`sampleEvery`、推理尺度诊断图像回调（`RestorationDiagnostics`：`inferenceOriginal` / `modelInput` / `inferenceRaw` / `score`）以及兼容 Lab 的 `ProcessingProfile.experimental(...)` 工厂 均标记 `@ExperimentalRestorationApi`（`RequiresOptIn.Level.ERROR`）。主仓不启用该注解，从编译期阻断实验旋钮误入正式链路。
 
 - **已正式化、待主 App 联合验收的功能协作型 API**：`ProcessingProfile` 多倍率构造、`SUPPORTED_SCALES`、`RestorationOptions`（镜像与 P1/P2 合成）、必传 options 的七参数 `restore` 重载、正式 `restoreRecomposable`、`RecomposableRestoration` 的初始输出/合成、`recompose`、`copyComposedPreview` 与 `close`、`RecompositionOutput`。残留清理邻域上限 12 推理网格像素。旧六参数入口、默认 FULL、KBR1/OutputGrid 契约不变；主 App 不需 opt-in。候选 SHA 须通过完整 Lab CI 后方可固定接入。
+- Lab 实验选项 `QualityInferenceOptions.binarizationEnabled` 默认开启；关闭时跳过高斯二值化，直接使用缩放及可选彩笔预擦除后的 RGB / Float32 [0,1] 三通道输入，保留未选中区域的 RGB。该模式超出模型声明的二值输入语义，仅供对照实验，不改变正式 API。关闭时不提供 KBR1 或二值纸面值；P1/P2 的墨迹证据与统计统一使用模型输入亮度 <192（不对实际推理图像二值化）。切换需重新推理，快照保留实际输入。RGB 模式额外保留每像素 4 字节的颜色数组，真机内存和模型效果待验收。
 - 彩笔预擦除、实验入口及诊断（包括 `QualityImage`、原始分数、批量诊断预览和统计）仍保持 `@ExperimentalRestorationApi`。快照所有权、失效、取消、分数精度及验收见 [QUALITY_TUNING_API.md](QUALITY_TUNING_API.md)。未经联合真机验收不得冻结。
 
 ## 跨仓开发与验收
