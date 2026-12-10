@@ -25,7 +25,9 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
             scaleIndex = index("scale", ProcessingProfile.SUPPORTED_SCALES.map { it.toString() }, d.scaleIndex),
             interpolationIndex = index("interpolation", ScaleInterpolation.entries.map { it.name }, d.interpolationIndex),
             scaleWindow = j.optBoolean("scaleWindow", d.scaleWindow),
-            binarizationEnabled = j.optBoolean("binarizationEnabled", d.binarizationEnabled),
+            preprocessing = LabPreprocessing.entries.find { it.name == j.optString("preprocessing") }
+                ?: if (j.optBoolean("binarizationEnabled", true)) LabPreprocessing.GAUSSIAN_BINARY else LabPreprocessing.NONE,
+            enhancement = j.optJSONObject("enhancement")?.readColorEnhancement() ?: d.enhancement,
             window = w?.toString() ?: d.window,
             offset = o?.toString() ?: d.offset,
             mirror = j.optBoolean("mirror", d.mirror),
@@ -55,6 +57,8 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
             put("scale", ProcessingProfile.SUPPORTED_SCALES[c.scaleIndex].toString())
             put("interpolation", ScaleInterpolation.entries[c.interpolationIndex].name)
             put("scaleWindow", c.scaleWindow)
+            put("preprocessing", c.preprocessing.name)
+            put("enhancement", c.enhancement.toJson())
             put("binarizationEnabled", c.binarizationEnabled)
             put("window", c.window.takeIf { it.toIntOrNull()?.let { n -> n in 11..151 && n % 2 == 1 } == true } ?: old.optString("window", "101"))
             put("offset", c.offset.takeIf { it.toIntOrNull()?.let { n -> n in 0..30 } == true } ?: old.optString("offset", "10"))

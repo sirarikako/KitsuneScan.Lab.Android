@@ -108,16 +108,7 @@ internal object Engine {
             Utils.bitmapToMat(source, rgba)
             colorResult = ColorPreerase.apply(rgba, quality.color, diagnostics, cancelled, ::sample)
             if (rgbInput == null) {
-                Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-                Imgproc.adaptiveThreshold(
-                    gray,
-                    binary,
-                    THRESHOLD_WHITE.toDouble(),
-                    Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
-                    Imgproc.THRESH_BINARY,
-                    window,
-                    offset.toDouble()
-                )
+                gaussianThreshold(rgba, gray, binary, window, offset)
                 binary.get(0, 0, input)
                 if (pre != null) {
                     Imgproc.cvtColor(binary, previewRgba, Imgproc.COLOR_GRAY2RGBA)

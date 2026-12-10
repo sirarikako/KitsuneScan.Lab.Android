@@ -61,15 +61,23 @@ class DiagnosticExport(
         put("output_width", cfg.outputWidth)
         put("output_height", cfg.outputHeight)
         put("alignment", output.alignment.name)
+        val enhanced = optString("preprocessing_mode") == "COLOR_ENHANCEMENT"
         put(
             "original_semantics",
-            if (baseOriginal == null) "decoded_oriented_white_composited_at_processing_resolution"
-            else "resampled_color_at_inference_resolution"
+            when {
+                enhanced -> "color_enhanced_at_inference_resolution"
+                baseOriginal != null -> "resampled_color_at_inference_resolution"
+                else -> "decoded_oriented_white_composited_at_processing_resolution"
+            }
         )
         put("base_original_available", baseOriginal != null)
         val binarized = diagnostics.inferenceOptions.binarizationEnabled
         put("binarization_enabled", binarized)
-        put("model_input_semantics", if (binarized) "gaussian_adaptive_binary_replicated_to_rgb" else "rgb_uint8_normalized_float01_without_binarization")
+        put("model_input_semantics", when {
+            binarized -> "gaussian_adaptive_binary_replicated_to_rgb"
+            enhanced -> "color_enhanced_rgb_uint8_normalized_float01"
+            else -> "rgb_uint8_normalized_float01_without_binarization"
+        })
         put("input_ink_semantics", if (binarized) "binary_black" else "model_input_luma_lt_${QualityDiagnosticsContract.INK_LUMA_THRESHOLD}")
         if (!binarized) {
             put("window", JSONObject.NULL)

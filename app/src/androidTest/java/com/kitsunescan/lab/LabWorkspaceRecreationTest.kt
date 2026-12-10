@@ -83,7 +83,39 @@ class LabWorkspaceRecreationTest {
                     scenario.onActivity { a ->
                         val vm = a.lab
                         vm.resetOptions()
-                        vm.updateConfig { it.copy(importTile = 256, backendIndex = vm.backends.indexOf(Backend.CPU), threads = 2) }
+                        vm.selectImage(Uri.fromFile(source))
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        vm.updateConfig { it.copy(preprocessing = LabPreprocessing.COLOR_ENHANCEMENT) }
+                        assertTrue(vm.canPreprocess)
+                        assertFalse(vm.canRun)
+                        vm.preprocess()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        assertTrue(vm.status, vm.preprocessingOnly && vm.hasResult && vm.canSave && vm.canExport)
+                        assertFalse(vm.hasCache)
+                        assertEquals(LabComparison.ORIGINAL_PREPROCESSED.ordinal, vm.compareIndex)
+                        assertTrue(vm.pair.first != null && vm.pair.second != null)
+                        vm.saveZip(Uri.fromFile(zip))
+                    }
+                    awaitIdle(scenario)
+                    ZipFile(zip).use { archive ->
+                        assertTrue(archive.getEntry("original.png") != null)
+                        assertTrue(archive.getEntry("preprocessed.png") != null)
+                        assertTrue(archive.getEntry("ai_raw.png") == null)
+                        val metadata = org.json.JSONObject(archive.getInputStream(archive.getEntry("metadata.json")).bufferedReader().use { it.readText() })
+                        assertEquals("COLOR_ENHANCEMENT", metadata.getString("preprocessing_mode"))
+                        assertEquals(320, metadata.getJSONObject("color_enhancement").getInt("background_edge"))
+                    }
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        vm.updateConfig { it.copy(preprocessing = LabPreprocessing.GAUSSIAN_BINARY, importTile = 256,
+                            backendIndex = vm.backends.indexOf(Backend.CPU), threads = 2) }
+                        assertFalse(vm.hasResult)
                         vm.importModel(Uri.fromFile(model), null)
                     }
                     awaitIdle(scenario)
@@ -267,6 +299,25 @@ class LabWorkspaceRecreationTest {
                         assertEquals(2, a.lab.page)
                         assertFalse(a.lab.hasCache)
                         assertTrue(a.lab.editable)
+                        a.lab.updateConfig { it.copy(preprocessing = LabPreprocessing.COLOR_ENHANCEMENT, colorEnabled = true) }
+                        a.lab.start()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        assertTrue(vm.status, vm.hasCache && vm.canExport)
+                        vm.selectComparison(LabComparison.ORIGINAL_PREPROCESSED.ordinal)
+                        assertTrue(vm.pair.first != null && vm.pair.second != null)
+                        vm.saveZip(Uri.fromFile(zip))
+                    }
+                    awaitIdle(scenario)
+                    ZipFile(zip).use { archive ->
+                        assertTrue(archive.getEntry("base_original.png") != null)
+                        val metadata = org.json.JSONObject(archive.getInputStream(archive.getEntry("metadata.json")).bufferedReader().use { it.readText() })
+                        assertEquals("COLOR_ENHANCEMENT", metadata.getString("preprocessing_mode"))
+                        assertFalse(metadata.getBoolean("binarization_enabled"))
+                        assertFalse(metadata.getBoolean("color_preerase"))
+                        assertEquals("color_enhanced_rgb_uint8_normalized_float01", metadata.getString("model_input_semantics"))
                     }
                 } finally {
                     scenario.onActivity { it.lab.cancel() }

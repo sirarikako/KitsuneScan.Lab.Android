@@ -4,6 +4,14 @@ STRnet2 Android 可行性验证及主 App 共用引擎工程，非主扫描 App�
 
 以下 P0/P1 与版本记录为历史实验基线，当前构建及验收方针见 [引擎交付](docs/ENGINE_DELIVERY.md#跨仓开发与验收)。同仓功能 PR 自动按精确 head SHA 检出并验证候选，同时核对合并兼容性；`workflow_dispatch`（支持 `verification_only`）保留为备用方式。含受限运行时或权重的产物只在许可允许且仅本人可访问的渠道交付，不能以固定签名或加密代替授权，不上传未经授权的公开 Artifact。当前 CI 中 `standard` Debug APK 继续作为公开 Actions Artifact 交付，`qnnExperimental` APK 仅在同仓受信任触发（`main` `push`、同仓 `pull_request` 或 `workflow_dispatch`，排除 Fork PR）且配置 `PRIVATE_RELEASE_TOKEN` 与 `PRIVATE_RELEASE_REPO` 后推送至所有者私有仓库 Release（`lab-qnn-main` / `lab-qnn-pr-<PR号>`，每次 CI 自动递增 `versionCode` 并带构建号与短 SHA，公开 Artifact 仅保留文本审计清单）。
 
+## Android Lab 图像预处理
+
+在「图像预处理」中选择不处理、高斯自适应二值化或保色白底增强（OpenCV）。默认沿用高斯自适应二值化，旧设置中关闭二值化会迁移为「不处理」。仅执行预处理时无需导入模型，可对照原图并导出 PNG 或实验 ZIP。完整处理后可在同一结果页比较模型输入、AI 原始结果、合成图和最终图。预处理参数变动会清除仅预处理结果，修改完整处理的推理参数前需先清理当前结果。调整合成参数仍复用本次推理。
+
+保色白底增强在基础图像上整页执行，保持宽高和坐标，然后才进入推理放大和分块。默认采用 320 px 背景缩图、17×17 椭圆闭运算、21×21 高斯平滑、RGB 逐通道光照归一化、锐化系数 0.70 和 Gamma LUT（黑点 0.16、白点 0.91、Gamma 1.65）。所有这些参数以及自适应锐化 Sigma 可在 Lab 中调整。在保色增强模式中独立实验，彩笔预擦除暂不生效。OpenCV 初始化失败时界面会提示并终止处理。
+
+诊断 ZIP 记录模式及实际参数。保色增强另外记录 CPU 预处理耗时与采样 Native 堆分配量，完整处理的 `base_original.png` 保存增强前基础图，`model_input.png` 保存实际模型输入。色相和饱和度可能随逐通道校正变化。真实扫描件上的画质、速度和内存峰值仍需真机验收。
+
 ## P0
 - Windows Actions 从固定 PC Lab 提交 9ac9ba678699fa12810faa092a20c0b9a1369ae8 获取原始代码和模型，验证 Paddle FP32 与 ONNX FP32 的修复图、分数、Mask、整页融合输出。
 - Android arm64 CPU 实验 APK，Android 13+。导入独立 ONNX 文件、选择图片，使用高斯自适应二值化（窗口101、偏移10）、512分块、64 halo、edge 填充、加权融合、完整输出。可选 256/512 分块和原始/2400/1600 长边。暂不提供 GPU/NPU 或 INT8，不能将 CPU 结果当作 GPU/NPU 实测。
