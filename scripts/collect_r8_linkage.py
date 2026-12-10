@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 PREFIXES = ("androidx.tracing.", "androidx.test.runner.AndroidJUnitRunner",
-            "com.kitsunescan.lab.R8ReleaseSmokeTest")
+            "com.kitsunescan.lab.R8ReleaseSmokeTest", "kotlin.jvm.internal.Lambda")
 
 
 def interesting(name):
@@ -42,7 +42,8 @@ def inspect(root):
     mapping_root = root / "outputs/mapping"
     names = {descriptor("androidx.tracing.Trace"),
              descriptor("androidx.test.runner.AndroidJUnitRunner"),
-             descriptor("com.kitsunescan.lab.R8ReleaseSmokeTest")}
+             descriptor("com.kitsunescan.lab.R8ReleaseSmokeTest"),
+             descriptor("kotlin.jvm.internal.Lambda")}
     print("=== R8 mappings and usage (class-level excerpts) ===")
     for path in sorted(mapping_root.rglob("mapping.txt")):
         print(f"--- {path} ---")
