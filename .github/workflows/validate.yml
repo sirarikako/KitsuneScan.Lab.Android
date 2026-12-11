@@ -209,6 +209,7 @@ jobs:
           SOURCE_REF: "${{ github.event_name == 'pull_request' && format('PR #{0} (refs/heads/{1})', github.event.pull_request.number, github.event.pull_request.head.ref) || github.ref }}"
         run: |
           set -euo pipefail
+          built_at="$(date -u -r "app/build/outputs/apk/qnnExperimental/release/app-qnnExperimental-release.apk" +%Y-%m-%dT%H:%M:%SZ)"
           build_sha="$(git rev-parse HEAD)"
           delivery_current="$(python3 scripts/release_lifecycle.py current --ref "$DELIVERY_REF" --sha "$SOURCE_SHA")"
           if [[ "$delivery_current" != true ]]; then
@@ -224,6 +225,7 @@ jobs:
             --ref "$DELIVERY_REF" \
             --source-ref "$SOURCE_REF" \
             --sha "$SOURCE_SHA" \
+            --built-at "$built_at" \
             --build-sha "$build_sha" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             --signing-mode "${{ steps.private_sign.outputs.available == 'true' && 'fixed' || 'ephemeral' }}" \
@@ -382,4 +384,3 @@ jobs:
             --android-result "${{ needs.android.result }}" \
             --smoke-result "${{ needs.android-native-smoke.result }}" \
             --compat-result "${{ needs.pr-merge-compat.result }}" | tee -a "$GITHUB_STEP_SUMMARY"
-

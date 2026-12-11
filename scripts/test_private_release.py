@@ -4,346 +4,154 @@ import subprocess
 import tempfile
 import unittest
 
-import private_release as pr
+import private_release as publisher
+import release_lifecycle as life
 
 
-class FakeRunner:
-    def __init__(
-        self,
-        *,
-        is_private=True,
-        release_exists=False,
-        existing_name="Lab QNN Experimental (pr-14 · v0.2.8-engine-contract+b34.aaaaaaa · vc350)",
-        existing_body="- Version: `0.2.8-engine-contract+b34.aaaaaaa` (versionCode `350`)",
-        fail_create=False,
-    ):
-        self.is_private = is_private
-        self.release_exists = release_exists
-        self.existing_name = existing_name
-        self.existing_body = existing_body
-        self.fail_create = fail_create
+def delivery(prefix="app-qnn", channel="main", code=10, sha="a" * 40):
+    source, _, assets = life.PRODUCTS[prefix]
+    return dict(tag_prefix=prefix, asset_prefix=assets, source_repo=source,
+                ref="refs/heads/main" if channel == "main" else f"refs/pull/{channel[3:]}/merge",
+                version_code=str(code), version_name="1.0", sha=sha, build_sha=sha,
+                signing_mode="fixed", run_url=f"https://github.com/{source}/actions/runs/42",
+                built_at="2026-12-11T00:08:30Z")
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.releases = []
         self.calls = []
-        self.captured_notes = ""
-        self.captured_checksums = ""
+        self.fail_asset = ""
+        self.fail_publish = False
+        self.private = True
+        self.tip = "a" * 40
+        self.pr_state = "open"
 
     def __call__(self, cmd, env):
-        self.calls.append((list(cmd), dict(env)))
-        for idx, arg in enumerate(cmd):
-            if arg == "--notes-file" and idx + 1 < len(cmd):
-                self.captured_notes = Path(cmd[idx + 1]).read_text(encoding="utf-8")
-            if arg.endswith("-sha256.txt") and Path(arg).is_file():
-                self.captured_checksums = Path(arg).read_text(encoding="utf-8")
-        if cmd[:2] == ["gh", "api"]:
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout=json.dumps({"private": self.is_private}), stderr=""
-            )
-        if cmd[:3] == ["gh", "release", "view"]:
-            if self.release_exists:
-                payload = {
-                    "tagName": "lab-qnn-pr-14",
-                    "name": self.existing_name,
-                    "body": self.existing_body,
-                }
-                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
-            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="release not found")
-        if cmd[:3] == ["gh", "release", "create"] and self.fail_create:
-            return subprocess.CompletedProcess(
-                cmd,
-                1,
-                stdout="",
-                stderr="HTTP 422: Repository is empty for owner/secret-builds with tok_secret_123",
-            )
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        method, path = cmd[3:5]
+        self.calls.append((method, path))
+        if "/pulls/" in path:
+            repo = path.split("/pulls/")[0].removeprefix("repos/")
+            row = {"state": self.pr_state, "head": {"sha": self.tip, "repo": {"full_name": repo}}}
+        elif path.endswith("/git/ref/heads/main"):
+            row = {"object": {"sha": self.tip}}
+        elif "/git/ref/tags/" in path:
+            return subprocess.CompletedProcess(cmd, 1, "", "HTTP 404")
+        elif path.endswith("/releases?per_page=100"):
+            row = [self.releases]
+        elif path.endswith("/releases"):
+            row = json.loads(Path(cmd[-1]).read_text())
+            row.update(id=len(self.releases) + 1, assets=[], created_at="2026-12-11T00:00:00Z")
+            row["upload_url"] = f"https://uploads.github.com/{path}/{row['id']}/assets{{?name,label}}"
+            self.releases.append(row)
+        elif path.startswith("https://uploads.github.com/"):
+            name = path.split("name=")[1]
+            if name.endswith(self.fail_asset) and self.fail_asset:
+                return subprocess.CompletedProcess(cmd, 1, "", "HTTP 503")
+            release_id = int(path.split("/releases/")[1].split("/")[0])
+            meta = publisher.asset_metadata(Path(cmd[-1]))
+            row = dict(name=name, size=meta["size"], state="uploaded", digest="sha256:" + meta["sha256"])
+            self.releases[release_id - 1]["assets"].append(row)
+        elif "/releases/" in path:
+            row = self.releases[int(path.rsplit("/", 1)[1]) - 1]
+            if method == "PATCH":
+                if self.fail_publish:
+                    return subprocess.CompletedProcess(cmd, 1, "", "HTTP 503")
+                row.update(json.loads(Path(cmd[-1]).read_text()))
+                row["published_at"] = "2026-12-11T00:09:00Z"
+        elif "/compare/" in path:
+            row = {"status": "ahead", "merge_base_commit": {"sha": path.split("/compare/")[1].split("...")[0]}}
+        else:
+            row = {"private": self.private}
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(row), "")
 
 
-class PrivateReleaseTest(unittest.TestCase):
-    def test_pr_channel_isolation_and_rejects_branch(self):
-        self.assertEqual(pr.resolve_release_target("lab-qnn", "refs/pull/1/merge")[0], "lab-qnn-pr-1")
-        self.assertEqual(pr.resolve_release_target("lab-qnn", "refs/pull/2/merge")[0], "lab-qnn-pr-2")
-        with self.assertRaises(ValueError):
-            pr.resolve_release_target("lab-qnn", "refs/heads/feature")
+class PublisherTest(unittest.TestCase):
+    def setUp(self):
+        stage = tempfile.TemporaryDirectory()
+        self.addCleanup(stage.cleanup)
+        self.release = Path(stage.name) / "release.apk"
+        self.debug = Path(stage.name) / "debug.apk"
+        self.release.write_bytes(b"release")
+        self.debug.write_bytes(b"debug")
+        self.github = FakeGitHub()
+        self.env = dict(PRIVATE_RELEASE_TOKEN="private", PRIVATE_RELEASE_REPO=life.TARGET, SOURCE_TOKEN="source")
 
-    def _make_apks(self, root: Path):
-        rel = root / "app-qnnExperimental-release.apk"
-        dbg = root / "app-qnnExperimental-debug.apk"
-        rel.write_bytes(b"fake-release-apk-bytes")
-        dbg.write_bytes(b"fake-debug-apk-bytes")
-        return rel, dbg
+    def publish(self, **kwargs):
+        release_info = delivery(**kwargs)
+        return publisher.publish_private_release(
+            **release_info, release_apk=self.release, debug_apk=self.debug, env=self.env, runner=self.github,
+        )
 
-    def test_skips_when_secrets_missing_and_optional(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rel, dbg = self._make_apks(Path(tmp))
-            runner = FakeRunner()
-            uploaded = pr.publish_private_release(
-                release_apk=rel,
-                debug_apk=dbg,
-                tag_prefix="lab-qnn",
-                asset_prefix="kitsunescan-lab-qnnExperimental",
-                source_repo="sirarikako/KitsuneScan.Lab.Android",
-                ref="refs/heads/main",
-                sha="a" * 40,
-                run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/1",
-                signing_mode="fixed",
-                env={},
-                runner=runner,
-            )
-            self.assertFalse(uploaded)
-            self.assertEqual(runner.calls, [])
+    def test_main_and_parallel_prs_have_independent_tags(self):
+        for prefix, channel in (("app-qnn", "main"), ("app-qnn", "pr-1"), ("app-qnn", "pr-2"),
+                                ("lab-qnn", "main"), ("lab-qnn", "pr-1")):
+            with self.subTest(prefix=prefix, channel=channel):
+                self.assertTrue(self.publish(prefix=prefix, channel=channel))
+                row = self.github.releases[-1]
+                self.assertEqual(row["tag_name"], f"{prefix}-{channel}-vc10")
+                self.assertTrue(life.complete(row, prefix))
+                self.assertEqual(row["prerelease"], channel != "main")
+                self.assertEqual(row["make_latest"], "false")
+                self.assertIn("2026-12-11 00:08 UTC", row["name"])
 
-    def test_fails_when_delivery_required_and_both_secrets_missing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rel, dbg = self._make_apks(Path(tmp))
-            runner = FakeRunner()
-            with self.assertRaisesRegex(ValueError, "delivery is required"):
-                pr.publish_private_release(
-                    release_apk=rel,
-                    debug_apk=dbg,
-                    tag_prefix="lab-qnn",
-                    asset_prefix="kitsunescan-lab-qnnExperimental",
-                    source_repo="sirarikako/KitsuneScan.Lab.Android",
-                    ref="refs/heads/main",
-                    sha="a" * 40,
-                    run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/1",
-                    signing_mode="fixed",
-                    version_code="370",
-                    require_delivery=True,
-                    env={},
-                    runner=runner,
-                )
-            self.assertEqual(runner.calls, [])
+    def test_identical_repeat_is_read_only_and_content_conflict_is_rejected(self):
+        self.publish()
+        self.github.calls.clear()
+        self.assertTrue(self.publish())
+        self.release.write_bytes(b"different")
+        with self.assertRaisesRegex(life.LifecycleError, "conflict"):
+            self.publish()
+        self.assertTrue(all(method == "GET" for method, _ in self.github.calls))
 
-    def test_fails_when_only_one_secret_is_configured(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rel, dbg = self._make_apks(Path(tmp))
-            runner = FakeRunner()
-            with self.assertRaisesRegex(ValueError, "PRIVATE_RELEASE_REPO secret is missing"):
-                pr.publish_private_release(
-                    release_apk=rel,
-                    debug_apk=dbg,
-                    tag_prefix="lab-qnn",
-                    asset_prefix="kitsunescan-lab-qnnExperimental",
-                    source_repo="sirarikako/KitsuneScan.Lab.Android",
-                    ref="refs/heads/main",
-                    sha="a" * 40,
-                    run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/1",
-                    signing_mode="fixed",
-                    env={"PRIVATE_RELEASE_TOKEN": "tok_secret_123"},
-                    runner=runner,
-                )
-            self.assertEqual(runner.calls, [])
+    def test_older_task_cannot_publish_after_newer_task(self):
+        self.publish(code=12)
+        with self.assertRaisesRegex(life.LifecycleError, "Stale"):
+            self.publish(code=11)
+        self.assertEqual(len(self.github.releases), 1)
 
-    def test_refuses_ephemeral_signing_when_fixed_signing_required(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rel, dbg = self._make_apks(Path(tmp))
-            runner = FakeRunner()
-            with self.assertRaisesRegex(ValueError, "fixed signing is required"):
-                pr.publish_private_release(
-                    release_apk=rel,
-                    debug_apk=dbg,
-                    tag_prefix="lab-qnn",
-                    asset_prefix="kitsunescan-lab-qnnExperimental",
-                    source_repo="sirarikako/KitsuneScan.Lab.Android",
-                    ref="refs/pull/14/merge",
-                    sha="a" * 40,
-                    run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/1",
-                    signing_mode="ephemeral",
-                    version_code="380",
-                    require_delivery=True,
-                    require_fixed_signing=True,
-                    env={
-                        "PRIVATE_RELEASE_TOKEN": "tok_secret_123",
-                        "PRIVATE_RELEASE_REPO": "owner/secret-builds",
-                    },
-                    runner=runner,
-                )
-            self.assertEqual(runner.calls, [])
+    def test_failed_upload_preserves_prior_release_and_draft_resumes(self):
+        for channel in ("main", "pr-1"):
+            with self.subTest(channel=channel):
+                self.publish(channel=channel)
+                old = self.github.releases[-1].copy()
+                self.github.fail_asset = "-sha256.txt"
+                with self.assertRaisesRegex(life.LifecycleError, "503"):
+                    self.publish(channel=channel, code=11)
+                self.assertEqual(self.github.releases[-2], old)
+                self.assertTrue(self.github.releases[-1]["draft"])
+                self.assertEqual(len(self.github.releases[-1]["assets"]), 2)
+                self.github.fail_asset = ""
+                self.assertTrue(self.publish(channel=channel, code=11))
+                self.assertTrue(life.complete(self.github.releases[-1], "app-qnn"))
 
-    def test_refuses_public_target_repo(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rel, dbg = self._make_apks(Path(tmp))
-            runner = FakeRunner(is_private=False)
-            with self.assertRaisesRegex(RuntimeError, "not private"):
-                pr.publish_private_release(
-                    release_apk=rel,
-                    debug_apk=dbg,
-                    tag_prefix="lab-qnn",
-                    asset_prefix="kitsunescan-lab-qnnExperimental",
-                    source_repo="sirarikako/KitsuneScan.Lab.Android",
-                    ref="refs/heads/main",
-                    sha="b" * 40,
-                    run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/2",
-                    signing_mode="fixed",
-                    version_code="360",
-                    env={
-                        "PRIVATE_RELEASE_TOKEN": "tok_secret_123",
-                        "PRIVATE_RELEASE_REPO": "owner/secret-builds",
-                        "GITHUB_TOKEN": "public_token_should_be_stripped",
-                    },
-                    runner=runner,
-                )
-            self.assertEqual(len(runner.calls), 1)
-            self.assertEqual(runner.calls[0][0][:2], ["gh", "api"])
-            self.assertNotIn("GITHUB_TOKEN", runner.calls[0][1])
-            self.assertEqual(runner.calls[0][1]["GH_TOKEN"], "tok_secret_123")
+    def test_interrupted_publication_retry_and_closed_pr(self):
+        self.github.fail_publish = True
+        with self.assertRaisesRegex(life.LifecycleError, "503"):
+            self.publish(channel="pr-1")
+        self.assertTrue(self.github.releases[0]["draft"])
+        self.assertEqual(len(self.github.releases[0]["assets"]), 3)
+        self.github.fail_publish = False
+        self.github.pr_state = "closed"
+        with self.assertRaisesRegex(life.LifecycleError, "superseded"):
+            self.publish(channel="pr-1")
+        self.github.pr_state = "open"
+        self.assertTrue(self.publish(channel="pr-1"))
 
-    def test_creates_main_release_and_records_dual_shas(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rel, dbg = self._make_apks(Path(tmp))
-            runner = FakeRunner(is_private=True, release_exists=False)
-            uploaded = pr.publish_private_release(
-                release_apk=rel,
-                debug_apk=dbg,
-                tag_prefix="lab-qnn",
-                asset_prefix="kitsunescan-lab-qnnExperimental",
-                source_repo="sirarikako/KitsuneScan.Lab.Android",
-                ref="refs/heads/main",
-                sha="c" * 40,
-                build_sha="c" * 40,
-                run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/3",
-                signing_mode="fixed",
-                version_name="0.2.8-engine-contract+b37.ccccccc",
-                version_code="380",
-                require_delivery=True,
-                require_fixed_signing=True,
-                env={
-                    "PRIVATE_RELEASE_TOKEN": "tok_secret_123",
-                    "PRIVATE_RELEASE_REPO": "owner/secret-builds",
-                    "GITHUB_TOKEN": "public_token",
-                },
-                runner=runner,
-            )
-            self.assertTrue(uploaded)
-            self.assertEqual(
-                [c[0][:3] for c in runner.calls],
-                [
-                    ["gh", "api", "repos/owner/secret-builds"],
-                    ["gh", "release", "view"],
-                    ["gh", "release", "create"],
-                ],
-            )
-            create_cmd = runner.calls[2][0]
-            self.assertIn("lab-qnn-main", create_cmd)
-            self.assertIn("--latest", create_cmd)
-            self.assertNotIn("--prerelease", create_cmd)
-            self.assertIn("Source commit SHA", runner.captured_notes)
-            self.assertIn("Built checkout SHA", runner.captured_notes)
-            self.assertIn(f"source_sha={'c' * 40}", runner.captured_checksums)
-            self.assertIn(f"build_sha={'c' * 40}", runner.captured_checksums)
-
-    def test_updates_existing_pr_release_uploads_before_edit_and_records_pr_and_build_sha(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rel, dbg = self._make_apks(Path(tmp))
-            runner = FakeRunner(is_private=True, release_exists=True)
-            uploaded = pr.publish_private_release(
-                release_apk=rel,
-                debug_apk=dbg,
-                tag_prefix="lab-qnn",
-                asset_prefix="kitsunescan-lab-qnnExperimental",
-                source_repo="sirarikako/KitsuneScan.Lab.Android",
-                ref="refs/pull/14/merge",
-                source_ref="PR #14 (refs/heads/feat/qnn-test)",
-                sha="d" * 40,
-                build_sha="9" * 40,
-                run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/4",
-                signing_mode="fixed",
-                version_name="0.2.8-engine-contract+b36.ddddddd",
-                version_code="370",
-                require_delivery=True,
-                require_fixed_signing=True,
-                env={
-                    "PRIVATE_RELEASE_TOKEN": "tok_secret_123",
-                    "PRIVATE_RELEASE_REPO": "owner/secret-builds",
-                },
-                runner=runner,
-            )
-            self.assertTrue(uploaded)
-            self.assertEqual(
-                [c[0][:3] for c in runner.calls],
-                [
-                    ["gh", "api", "repos/owner/secret-builds"],
-                    ["gh", "release", "view"],
-                    ["gh", "release", "upload"],
-                    ["gh", "release", "edit"],
-                ],
-            )
-            self.assertIn("--clobber", runner.calls[2][0])
-            edit_cmd = runner.calls[3][0]
-            self.assertIn("lab-qnn-pr-14", edit_cmd)
-            self.assertIn("--prerelease", edit_cmd)
-            self.assertIn(
-                "Lab QNN Experimental (pr-14 · v0.2.8-engine-contract+b36.ddddddd · vc370)",
-                edit_cmd,
-            )
-            self.assertIn(f"`{'d' * 40}`", runner.captured_notes)
-            self.assertIn(f"`{'9' * 40}`", runner.captured_notes)
-            self.assertIn(f"source_sha={'d' * 40} build_sha={'9' * 40}", runner.captured_checksums)
-
-    def test_refuses_downgrade_or_equal_version_code(self):
-        for incoming in ("340", "350"):
-            with self.subTest(incoming=incoming):
-                with tempfile.TemporaryDirectory() as tmp:
-                    rel, dbg = self._make_apks(Path(tmp))
-                    runner = FakeRunner(is_private=True, release_exists=True)
-                    with self.assertRaisesRegex(RuntimeError, "not newer than existing versionCode 350"):
-                        pr.publish_private_release(
-                            release_apk=rel,
-                            debug_apk=dbg,
-                            tag_prefix="lab-qnn",
-                            asset_prefix="kitsunescan-lab-qnnExperimental",
-                            source_repo="sirarikako/KitsuneScan.Lab.Android",
-                            ref="refs/pull/14/merge",
-                            sha="d" * 40,
-                            run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/4",
-                            signing_mode="fixed",
-                            version_name="0.2.8-engine-contract+b33.ddddddd",
-                            version_code=incoming,
-                            require_delivery=True,
-                            require_fixed_signing=True,
-                            env={
-                                "PRIVATE_RELEASE_TOKEN": "tok_secret_123",
-                                "PRIVATE_RELEASE_REPO": "owner/secret-builds",
-                            },
-                            runner=runner,
-                        )
-                    self.assertEqual(
-                        [c[0][:3] for c in runner.calls],
-                        [
-                            ["gh", "api", "repos/owner/secret-builds"],
-                            ["gh", "release", "view"],
-                        ],
-                    )
-
-    def test_redacts_secrets_in_errors(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rel, dbg = self._make_apks(Path(tmp))
-            runner = FakeRunner(is_private=True, release_exists=False, fail_create=True)
-            with self.assertRaises(RuntimeError) as ctx:
-                pr.publish_private_release(
-                    release_apk=rel,
-                    debug_apk=dbg,
-                    tag_prefix="lab-qnn",
-                    asset_prefix="kitsunescan-lab-qnnExperimental",
-                    source_repo="sirarikako/KitsuneScan.Lab.Android",
-                    ref="refs/heads/main",
-                    sha="e" * 40,
-                    run_url="https://github.com/sirarikako/KitsuneScan.Lab.Android/actions/runs/5",
-                    signing_mode="fixed",
-                    version_code="380",
-                    env={
-                        "PRIVATE_RELEASE_TOKEN": "tok_secret_123",
-                        "PRIVATE_RELEASE_REPO": "owner/secret-builds",
-                    },
-                    runner=runner,
-                )
-            msg = str(ctx.exception)
-            self.assertNotIn("tok_secret_123", msg)
-            self.assertNotIn("secret-builds", msg)
-            self.assertIn("initial commit", msg)
-
-    def test_rejects_invalid_repo_slug_without_leaking(self):
-        with self.assertRaises(ValueError) as ctx:
-            pr.validate_repo_slug("https://github.com/owner/secret-builds")
-        self.assertNotIn("secret-builds", str(ctx.exception))
+    def test_nonprivate_wrong_target_and_ephemeral_never_write(self):
+        self.github.private = False
+        with self.assertRaisesRegex(life.LifecycleError, "not private"):
+            self.publish()
+        self.env["PRIVATE_RELEASE_REPO"] = "owner/other"
+        with self.assertRaisesRegex(life.LifecycleError, "owner repository"):
+            self.publish()
+        self.env["PRIVATE_RELEASE_REPO"] = life.TARGET
+        info = delivery()
+        info["signing_mode"] = "ephemeral"
+        with self.assertRaisesRegex(life.LifecycleError, "fixed signing"):
+            publisher.publish_private_release(**info, release_apk=self.release, debug_apk=self.debug,
+                                                env=self.env, runner=self.github)
+        self.assertTrue(all(method == "GET" for method, _ in self.github.calls))
 
 
 if __name__ == "__main__":
