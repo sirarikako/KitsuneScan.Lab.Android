@@ -368,12 +368,15 @@ class LabWorkspaceRecreationTest {
                             assertZipPixels(full, "color_mask.png", preview, "color_mask.png", 647, 626)
                         }
                     }
+                    var analysisBeforeThreshold: ImageStateAnalysis? = null
                     scenario.onActivity { a ->
+                        analysisBeforeThreshold = a.lab.imageAnalysis
                         a.lab.changeThreshold(8)
                         a.lab.finishThreshold()
                     }
                     awaitIdle(scenario)
                     scenario.onActivity { a ->
+                        assertSame(analysisBeforeThreshold, a.lab.imageAnalysis)
                         a.lab.clearResult()
                         assertFalse(a.lab.canExport)
                         assertFalse(context.cacheDir.listFiles().orEmpty().any { it.name.startsWith("lab-stage-") })
@@ -393,17 +396,9 @@ class LabWorkspaceRecreationTest {
                         awaitIdle(scenario)
                         scenario.onActivity { it.lab.start() }
                         awaitIdle(scenario)
-                        var analysis: ImageStateAnalysis? = null
                         scenario.onActivity { a ->
                             assertTrue(a.lab.status, a.lab.hasCache && a.lab.canExport)
-                            analysis = a.lab.imageAnalysis
-                            assertEquals(ImageState.RAW_LIKE, analysis?.state)
-                            a.lab.changeThreshold(7)
-                            a.lab.finishThreshold()
-                        }
-                        awaitIdle(scenario)
-                        scenario.onActivity { a ->
-                            assertSame(analysis, a.lab.imageAnalysis)
+                            assertEquals(ImageState.RAW_LIKE, a.lab.imageAnalysis?.state)
                             a.lab.saveZip(Uri.fromFile(zip))
                         }
                         awaitIdle(scenario)
