@@ -2,7 +2,7 @@
 
 STRnet2 Android 可行性验证及主 App 共用引擎工程，非主扫描 App。仅供开发者本人使用，不出售、不向他人提供或公开发行。主 App 为通用文档图像处理工具，不按文档内容、类型或目的限制功能/AI 后端；实际使用仍须遵守适用许可。详见 [开发规则](AGENTS.md)、[引擎交付](docs/ENGINE_DELIVERY.md)和[QNN 授权调查](docs/QNN_LICENSE_REVIEW.md)。
 
-以下 P0/P1 与版本记录为历史实验基线，当前构建及验收方针见 [引擎交付](docs/ENGINE_DELIVERY.md#跨仓开发与验收)。同仓功能 PR 自动按精确 head SHA 检出并验证候选，同时核对合并兼容性；`workflow_dispatch`（支持 `verification_only`）保留为备用方式。含受限运行时或权重的产物只在许可允许且仅本人可访问的渠道交付，不能以固定签名或加密代替授权，不上传未经授权的公开 Artifact。当前 CI 中 `standard` Debug APK 继续作为公开 Actions Artifact 交付，`qnnExperimental` APK 仅在同仓受信任触发（`main` `push`、同仓 `pull_request` 或 `workflow_dispatch`，排除 Fork PR）且配置 `PRIVATE_RELEASE_TOKEN` 与 `PRIVATE_RELEASE_REPO` 后推送至所有者私有仓库 Release（`lab-qnn-main` / `lab-qnn-pr-<PR号>`，每次 CI 自动递增 `versionCode` 并带构建号与短 SHA，公开 Artifact 仅保留文本审计清单）。
+以下 P0/P1 与版本记录为历史实验基线，当前构建及验收方针见 [引擎交付](docs/ENGINE_DELIVERY.md#跨仓开发与验收)。同仓功能 PR 自动按精确 head SHA 检出并验证候选，同时核对合并兼容性；`workflow_dispatch`（支持 `verification_only`）保留为备用方式。含受限运行时或权重的产物只在许可允许且仅本人可访问的渠道交付，不能以固定签名或加密代替授权，不上传未经授权的公开 Artifact。当前 CI 中 `standard` Debug APK 继续作为公开 Actions Artifact 交付，`qnnExperimental` APK 仅在同仓受信任触发（`main` `push`、同仓 `pull_request` 或 `workflow_dispatch`，排除 Fork PR）且配置 `PRIVATE_RELEASE_TOKEN` 与 `PRIVATE_RELEASE_REPO` 后推送至所有者私有仓库 Release（`lab-qnn-main-vc<versionCode>` / `lab-qnn-pr-<PR号>-vc<versionCode>`，每次 CI 自动递增 `versionCode` 并带构建号与短 SHA，公开 Artifact 仅保留文本审计清单）。 版本选择和迁移见[私有 APK 交付生命周期](docs/PRIVATE_RELEASE_LIFECYCLE.md)。
 
 ## Android Lab 图像预处理
 
