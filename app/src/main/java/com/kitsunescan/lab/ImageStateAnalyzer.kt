@@ -19,8 +19,17 @@ internal enum class AnalysisReason(val label: String) {
     BACKGROUND_COLOR_CAST("纸底存在明显偏色"),
     UNEVEN_ILLUMINATION("纸底光照明显不均"),
     INSUFFICIENT_SAMPLES("图片太小或有效背景区域不足"),
+    POSSIBLE_SHADOW("白底附近有连续的中性深灰区域，可能是阴影或图形"),
     BORDERLINE("纸底处于白底与增强阈值之间"),
     ANALYSIS_FAILED("读取或分析失败")
+}
+
+internal enum class TileExclusion(val label: String) {
+    INSUFFICIENT_SAMPLES("样本不足"),
+    LOW_LUMA("亮度过低"),
+    INSUFFICIENT_PAPER("候选纸底不足"),
+    HIGH_CHROMA("色偏过大"),
+    VARIABLE_CHROMA("色偏变化过大")
 }
 
 internal enum class AnalysisConfidence(val label: String) {
@@ -32,7 +41,8 @@ internal data class ImageAnalysisMetrics(
     val nearWhite: Double, val nearBlack: Double, val middleGray: Double, val binaryExtremes: Double, val colored: Double,
     val backgroundMedian: Int?, val backgroundP10: Int?, val backgroundP90: Int?,
     val backgroundStddev: Double?, val backgroundRange: Int?, val backgroundChroma: Double?,
-    val backgroundCoverage: Double
+    val backgroundCoverage: Double,
+    val shadowCandidateTiles: Int, val largestShadowRegionTiles: Int
 )
 
 internal data class ImageStateAnalysis(
@@ -43,7 +53,8 @@ internal data class ImageStateAnalysis(
     val height: Int,
     val durationMs: Long,
     val metrics: ImageAnalysisMetrics?,
-    val tiles: List<Int?> = emptyList()
+    val tiles: List<Int?> = emptyList(),
+    val tileExclusions: List<TileExclusion?> = emptyList()
 ) {
     val recommended get() = if (state == ImageState.RAW_LIKE) LabPreprocessing.COLOR_ENHANCEMENT
         else LabPreprocessing.NONE
@@ -58,7 +69,7 @@ internal data class ImageStateAnalysis(
 }
 
 internal object ImageStateAnalyzer {
-    const val VERSION = 1
+    const val VERSION = 2
     const val MAX_EDGE = 1024
     const val GRID = 8
 
@@ -83,6 +94,9 @@ internal object ImageStateAnalyzer {
     private const val TILE_MIN_PAPER_FRACTION = 0.32
     private const val TILE_MAX_CHROMA = 55.0
     private const val TILE_MAX_CHROMA_STDDEV = 14.0
+    private const val SHADOW_MIN_LUMA = 24
+    private const val SHADOW_MAX_CHROMA = 12.0
+    private const val SHADOW_MIN_REGION_TILES = 4
     private const val COLOR_MIN_LUMA = 35
     private const val COLOR_MIN_CHROMA = 24
     private const val RAW_MEDIAN = 229
@@ -102,6 +116,8 @@ internal object ImageStateAnalyzer {
         "tile_background_min" to TILE_MIN_BACKGROUND, "tile_background_band" to TILE_BACKGROUND_BAND,
         "tile_paper_fraction_min" to TILE_MIN_PAPER_FRACTION, "tile_chroma_max" to TILE_MAX_CHROMA,
         "tile_chroma_stddev_max" to TILE_MAX_CHROMA_STDDEV,
+        "shadow_luma_min" to SHADOW_MIN_LUMA, "shadow_chroma_max" to SHADOW_MAX_CHROMA,
+        "shadow_region_tiles_min" to SHADOW_MIN_REGION_TILES,
         "color_luma_min" to COLOR_MIN_LUMA, "color_chroma_min" to COLOR_MIN_CHROMA,
         "raw_median_max" to RAW_MEDIAN, "raw_p10_max" to RAW_P10, "raw_range_min" to RAW_RANGE,
         "raw_stddev_min" to RAW_STDDEV, "raw_chroma_min" to RAW_CHROMA
@@ -150,15 +166,15 @@ internal object ImageStateAnalyzer {
         }
 
         val background = tiles.map { it.paper() }
-        val valid = background.filterNotNull()
+        val valid = background.filter { it.exclusion == null }
         val coverage = valid.size.toDouble() / tiles.size
-        val sorted = valid.map { it.first }.sorted()
+        val sorted = valid.map { it.luma }.sorted()
         val p10 = rank(sorted, 0.10)
         val p90 = rank(sorted, 0.90)
         val median = rank(sorted, 0.50)
         val mean = sorted.average()
         val stddev = if (sorted.isEmpty()) null else sqrt(sorted.sumOf { (it - mean) * (it - mean) } / sorted.size)
-        val chroma = valid.map { it.second }.sorted().let { it.getOrNull(it.size / 2) }
+        val chroma = valid.map { it.chroma }.sorted().let { it.getOrNull(it.size / 2) }
         val count = width * height
         val white = (NEAR_WHITE..255).sumOf { global[it] }
         val black = (0..NEAR_BLACK).sumOf { global[it] }
@@ -168,7 +184,8 @@ internal object ImageStateAnalyzer {
             percentile(global, count, 0.10), percentile(global, count, 0.50),
             percentile(global, count, 0.90), percentile(global, count, 0.95), percentile(global, count, 0.99),
             ratio(white), ratio(black), ratio(count - extremes), ratio(extremes), ratio(colored),
-            median, p10, p90, stddev, if (p10 != null && p90 != null) p90 - p10 else null, chroma, coverage
+            median, p10, p90, stddev, if (p10 != null && p90 != null) p90 - p10 else null, chroma, coverage,
+            background.count { it.possibleShadow }, largestShadowRegion(background)
         )
         val (state, reasons) = classify(width, height, metrics)
         val confidence = when (state) {
@@ -178,7 +195,8 @@ internal object ImageStateAnalyzer {
         }
         checkCancellation()
         return ImageStateAnalysis(state, confidence, reasons, width, height,
-            (System.nanoTime() - started) / 1_000_000, metrics, background.map { it?.first })
+            (System.nanoTime() - started) / 1_000_000, metrics,
+            background.map { if (it.exclusion == null) it.luma else null }, background.map { it.exclusion })
     }
 
     private fun classify(width: Int, height: Int, m: ImageAnalysisMetrics): Pair<ImageState, List<AnalysisReason>> {
@@ -196,7 +214,13 @@ internal object ImageStateAnalyzer {
         val chroma = checkNotNull(m.backgroundChroma)
         if (median >= WHITE_MEDIAN && p10 >= WHITE_P10 && spread <= WHITE_RANGE &&
             deviation <= WHITE_STDDEV && chroma <= WHITE_CHROMA
-        ) return ImageState.WHITE_BACKGROUND to listOf(AnalysisReason.EVEN_WHITE)
+        ) {
+            // A dark matte graphic can have the same statistics as a hard shadow.
+            if (m.largestShadowRegionTiles >= SHADOW_MIN_REGION_TILES) {
+                return ImageState.UNCERTAIN to listOf(AnalysisReason.POSSIBLE_SHADOW)
+            }
+            return ImageState.WHITE_BACKGROUND to listOf(AnalysisReason.EVEN_WHITE)
+        }
 
         val reasons = buildList {
             if (median <= RAW_MEDIAN) add(AnalysisReason.BACKGROUND_TOO_DARK)
@@ -207,6 +231,35 @@ internal object ImageStateAnalyzer {
         }
         if (reasons.isNotEmpty()) return ImageState.RAW_LIKE to reasons
         return ImageState.UNCERTAIN to listOf(AnalysisReason.BORDERLINE)
+    }
+
+    // Connected by sides so isolated blocks or blocks meeting only at corners do not
+    // lower confidence in otherwise white paper.
+    private fun largestShadowRegion(background: List<TileEvidence>): Int {
+        val remaining = BooleanArray(background.size) { background[it].possibleShadow }
+        val queue = IntArray(background.size)
+        var largest = 0
+        for (start in remaining.indices) {
+            if (!remaining[start]) continue
+            var count = 0
+            fun add(index: Int) {
+                if (!remaining[index]) return
+                remaining[index] = false
+                queue[count++] = index
+            }
+            add(start)
+            var next = 0
+            while (next < count) {
+                val index = queue[next++]
+                val column = index % GRID
+                if (column > 0) add(index - 1)
+                if (column + 1 < GRID) add(index + 1)
+                if (index >= GRID) add(index - GRID)
+                if (index + GRID < remaining.size) add(index + GRID)
+            }
+            largest = maxOf(largest, count)
+        }
+        return largest
     }
 
     private fun onWhite(channel: Int, alpha: Int): Int =
@@ -225,6 +278,13 @@ internal object ImageStateAnalyzer {
         error("Invalid histogram")
     }
 
+    private data class TileEvidence(
+        val luma: Int = 0,
+        val chroma: Double = 0.0,
+        val exclusion: TileExclusion? = null,
+        val possibleShadow: Boolean = false
+    )
+
     private class Tile {
         private val histogram = IntArray(256)
         private val chromaSum = IntArray(256)
@@ -238,17 +298,24 @@ internal object ImageStateAnalyzer {
             chromaSquares[luma] += chroma * chroma
         }
 
-        fun paper(): Pair<Int, Double>? {
-            if (count < MIN_TILE_PIXELS) return null
+        fun paper(): TileEvidence {
+            if (count < MIN_TILE_PIXELS) return TileEvidence(exclusion = TileExclusion.INSUFFICIENT_SAMPLES)
             val candidate = percentile(histogram, count, TILE_PERCENTILE)
-            if (candidate < TILE_MIN_BACKGROUND) return null
-            val band = (candidate - TILE_BACKGROUND_BAND)..minOf(255, candidate + TILE_BACKGROUND_BAND)
+            val band = maxOf(0, candidate - TILE_BACKGROUND_BAND)..minOf(255, candidate + TILE_BACKGROUND_BAND)
             val paper = band.sumOf { histogram[it] }
-            if (paper < count * TILE_MIN_PAPER_FRACTION) return null
+            if (paper < count * TILE_MIN_PAPER_FRACTION) return TileEvidence(exclusion = TileExclusion.INSUFFICIENT_PAPER)
             val chroma = band.sumOf { chromaSum[it] }.toDouble() / paper
             val variance = band.sumOf { chromaSquares[it] }.toDouble() / paper - chroma * chroma
-            if (chroma > TILE_MAX_CHROMA || variance > TILE_MAX_CHROMA_STDDEV * TILE_MAX_CHROMA_STDDEV) return null
-            return candidate to chroma
+            val variableChroma = variance > TILE_MAX_CHROMA_STDDEV * TILE_MAX_CHROMA_STDDEV
+            val exclusion = when {
+                chroma > TILE_MAX_CHROMA -> TileExclusion.HIGH_CHROMA
+                variableChroma -> TileExclusion.VARIABLE_CHROMA
+                candidate < TILE_MIN_BACKGROUND -> TileExclusion.LOW_LUMA
+                else -> null
+            }
+            val possibleShadow = exclusion == TileExclusion.LOW_LUMA &&
+                candidate >= SHADOW_MIN_LUMA && chroma <= SHADOW_MAX_CHROMA
+            return TileEvidence(candidate, chroma, exclusion, possibleShadow)
         }
     }
 }

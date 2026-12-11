@@ -74,11 +74,14 @@ internal data class PreprocessingDecision(
                 put("background_range", m.backgroundRange ?: JSONObject.NULL)
                 put("background_chroma", m.backgroundChroma ?: JSONObject.NULL)
                 put("background_coverage", m.backgroundCoverage)
+                put("shadow_candidate_tiles", m.shadowCandidateTiles)
+                put("largest_shadow_region_tiles", m.largestShadowRegionTiles)
             })
         }
         if (analysis.tiles.isNotEmpty()) {
             put("background_grid_size", ImageStateAnalyzer.GRID)
             put("background_tile_luma", JSONArray(analysis.tiles.map { it ?: JSONObject.NULL }))
+            put("background_tile_exclusions", JSONArray(analysis.tileExclusions.map { it?.name ?: JSONObject.NULL }))
             put("background_analysis_file", "input_background_analysis.png")
         }
     }

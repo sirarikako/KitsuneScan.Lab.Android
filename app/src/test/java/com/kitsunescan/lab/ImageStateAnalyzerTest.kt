@@ -96,6 +96,66 @@ class ImageStateAnalyzerTest {
     }
 
     @Test
+    fun contiguousDeepGrayPreventsConfidentWhiteEvenWithSeventyFivePercentPaper() {
+        val result = analyze { x, _ -> gray(if (x < 80) 90 else 250) }
+        assertEquals(ImageState.UNCERTAIN, result.state)
+        assertEquals(AnalysisConfidence.LOW, result.confidence)
+        assertEquals(listOf(AnalysisReason.POSSIBLE_SHADOW), result.reasons)
+        assertEquals(LabPreprocessing.NONE, result.recommended)
+        val metrics = checkNotNull(result.metrics)
+        assertEquals(0.75, metrics.backgroundCoverage, 0.0)
+        assertEquals(16, metrics.shadowCandidateTiles)
+        assertEquals(16, metrics.largestShadowRegionTiles)
+        assertEquals(List(8) { listOf(null, null, 250, 250, 250, 250, 250, 250) }.flatten(), result.tiles)
+        assertEquals(16, result.tileExclusions.count { it == TileExclusion.LOW_LUMA })
+    }
+
+    @Test
+    fun checksShadowContinuityAcrossPositionsAreasAndLuminance() {
+        val edge = analyze { _, y -> gray(if (y >= 336) 114 else 250) }
+        val corner = analyze { x, y -> gray(if (x >= 240 && y < 96) 45 else 250) }
+        val center = analyze { x, y -> gray(if (x in 120..199 && y in 144..239) 80 else 250) }
+        for (result in listOf(edge, corner, center)) {
+            assertEquals(ImageState.UNCERTAIN, result.state)
+            assertEquals(listOf(AnalysisReason.POSSIBLE_SHADOW), result.reasons)
+        }
+        assertEquals(listOf(8, 4, 4), listOf(edge, corner, center).map { it.metrics?.largestShadowRegionTiles })
+
+        val isolated = analyze { x, y -> gray(if (x / 40 == y / 48) 90 else 250) }
+        assertEquals(ImageState.WHITE_BACKGROUND, isolated.state)
+        assertEquals(8, isolated.metrics?.shadowCandidateTiles)
+        assertEquals(1, isolated.metrics?.largestShadowRegionTiles)
+
+        val gradient = analyze { x, _ -> gray((92 + 200 * x / 319).coerceAtMost(250)) }
+        assertEquals(ImageState.RAW_LIKE, gradient.state)
+        assertTrue(AnalysisReason.UNEVEN_ILLUMINATION in gradient.reasons)
+    }
+
+    @Test
+    fun rejectedGraphicsDoNotAutomaticallyEnableEnhancement() {
+        val black = analyze { x, y -> gray(if (x < 160 && y < 192) 16 else 250) }
+        assertEquals(ImageState.WHITE_BACKGROUND, black.state)
+        assertEquals(0, black.metrics?.shadowCandidateTiles)
+        val binary = analyze { x, y -> gray(if (x < 160 && y < 192) 0 else 255) }
+        assertEquals(ImageState.BINARIZED, binary.state)
+
+        val grayscale = analyze { x, y ->
+            gray(if (x < 160 && y < 192) 60 + (x + y) % 41 else 250)
+        }
+        assertEquals(ImageState.UNCERTAIN, grayscale.state)
+        assertEquals(LabPreprocessing.NONE, grayscale.recommended)
+
+        val colored = analyze { x, y -> if (x < 160 && y < 192) rgb(180, 65, 35) else gray(250) }
+        assertEquals(ImageState.WHITE_BACKGROUND, colored.state)
+        assertEquals(0, colored.metrics?.shadowCandidateTiles)
+        assertEquals(16, colored.tileExclusions.count { it == TileExclusion.HIGH_CHROMA })
+
+        val insufficient = analyze { x, _ -> gray(if (x < 240) 90 else 250) }
+        assertEquals(listOf(AnalysisReason.INSUFFICIENT_SAMPLES), insufficient.reasons)
+        assertEquals(LabPreprocessing.NONE, insufficient.recommended)
+    }
+
+    @Test
     fun preservesTheUncertainBandAndHandlesSmallAndTransparentInputs() {
         for (paper in listOf(230, 240, 244)) {
             val uncertain = analyze { x, y -> text(x, y, gray(paper)) }

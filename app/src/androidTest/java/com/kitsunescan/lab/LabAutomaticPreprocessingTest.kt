@@ -126,6 +126,68 @@ class LabAutomaticPreprocessingTest {
     }
 
     @Test
+    fun deepGrayShadowKeepsTheExistingHeatmapAndAddsExclusionDiagnosticsToTheZip() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+        val oldConfig = preferences.getString("labConfigV1", null)
+        val input = File.createTempFile("analysis-shadow", ".png", context.cacheDir)
+        val output = File.createTempFile("analysis-shadow", ".zip", context.cacheDir)
+        try {
+            val bitmap = Bitmap.createBitmap(320, 384, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(Color.rgb(250, 250, 250))
+                Canvas(bitmap).drawRect(0f, 0f, 80f, 384f, Paint().apply { color = Color.rgb(90, 90, 90) })
+                input.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                bitmap.recycle()
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                await(scenario) { !it.busy }
+                scenario.onActivity {
+                    it.lab.resetOptions()
+                    it.lab.updateConfig { config -> config.copy(preprocessing = LabPreprocessing.AUTO) }
+                    it.lab.selectImage(Uri.fromFile(input))
+                }
+                await(scenario) { !it.busy && !it.analyzingImage }
+                scenario.onActivity { it.lab.preprocess() }
+                await(scenario) { !it.busy }
+                scenario.onActivity {
+                    assertTrue(it.lab.status, it.lab.preprocessingOnly)
+                    it.lab.saveZip(Uri.fromFile(output))
+                }
+                await(scenario) { !it.busy }
+            }
+            ZipFile(output).use { archive ->
+                val metadata = JSONObject(archive.getInputStream(archive.getEntry("metadata.json")).bufferedReader().use { it.readText() })
+                val analysis = metadata.getJSONObject("image_state_analysis")
+                assertEquals(ImageStateAnalyzer.VERSION, analysis.getInt("algorithm_version"))
+                assertEquals("UNCERTAIN", analysis.getString("state"))
+                assertEquals("POSSIBLE_SHADOW", analysis.getJSONArray("reason_codes").getString(0))
+                assertEquals("NONE", analysis.getString("effective_preprocessing"))
+                assertEquals(16, analysis.getJSONObject("metrics").getInt("shadow_candidate_tiles"))
+                assertEquals(16, analysis.getJSONObject("metrics").getInt("largest_shadow_region_tiles"))
+                assertTrue(analysis.getJSONArray("background_tile_luma").isNull(0))
+                assertEquals(250, analysis.getJSONArray("background_tile_luma").getInt(2))
+                assertEquals("LOW_LUMA", analysis.getJSONArray("background_tile_exclusions").getString(0))
+                assertTrue(analysis.getJSONArray("background_tile_exclusions").isNull(2))
+                val heatmap = archive.getInputStream(archive.getEntry("input_background_analysis.png")).use {
+                    checkNotNull(BitmapFactory.decodeStream(it))
+                }
+                try {
+                    assertEquals(Color.MAGENTA, heatmap.getPixel(0, 0))
+                    assertEquals(Color.rgb(250, 250, 250), heatmap.getPixel(32, 0))
+                } finally {
+                    heatmap.recycle()
+                }
+            }
+        } finally {
+            preferences.edit().putString("labConfigV1", oldConfig).commit()
+            input.delete()
+            output.delete()
+        }
+    }
+
+    @Test
     fun jpegCompressionAndTransparentPngAreHandledOnTheBitmapPath() {
         val binary = Bitmap.createBitmap(320, 384, Bitmap.Config.ARGB_8888)
         try {
@@ -159,7 +221,9 @@ class LabAutomaticPreprocessingTest {
             val png = checkNotNull(BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size))
             try {
                 val analysis = analyzeBitmap(png) { false }
-                assertEquals(ImageState.WHITE_BACKGROUND, analysis.state)
+                assertEquals(ImageState.UNCERTAIN, analysis.state)
+                assertEquals(listOf(AnalysisReason.POSSIBLE_SHADOW), analysis.reasons)
+                assertEquals(LabPreprocessing.NONE, analysis.recommended)
                 assertEquals(0.0, analysis.metrics!!.nearBlack, 0.0)
                 assertEquals(Color.TRANSPARENT, png.getPixel(0, 0))
             } finally { png.recycle() }

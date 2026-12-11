@@ -40,7 +40,7 @@ class ImageAnalysisCacheTest {
         val raw = analyze(210)
         assertSame(white, cache.getOrAnalyze(key) { white })
         assertSame(white, cache.getOrAnalyze(key.copy()) { error("expected cache hit") })
-        for (newKey in listOf(key.copy(contentSha256 = "edited"), key.copy(maxEdge = 1200), key.copy(version = 2))) {
+        for (newKey in listOf(key.copy(contentSha256 = "edited"), key.copy(maxEdge = 1200), key.copy(version = ImageStateAnalyzer.VERSION + 1))) {
             assertSame(raw, cache.getOrAnalyze(newKey) { raw })
         }
         repeat(12) { i -> cache.getOrAnalyze(key.copy(contentSha256 = "other-$i")) { raw } }

@@ -300,6 +300,11 @@ private fun ImageAnalysisSummary(vm: LabViewModel) {
             Text("全局亮度 P10 / P50 / P90 / P95 / P99：${m.globalP10} / ${m.globalP50} / ${m.globalP90} / ${m.globalP95} / ${m.globalP99}", style = style)
             Text("近白 ${percent(m.nearWhite)} · 近黑 ${percent(m.nearBlack)} · 中间灰度 ${percent(m.middleGray)}", style = style)
             Text("黑白合计 ${percent(m.binaryExtremes)} · 彩色 ${percent(m.colored)} · 有效背景 ${percent(m.backgroundCoverage)}", style = style)
+            Text("潜在阴影 ${m.shadowCandidateTiles} 块 · 最大连续区域 ${m.largestShadowRegionTiles} 块", style = style)
+            val exclusions = analysis.tileExclusions.filterNotNull().groupingBy { it }.eachCount()
+            if (exclusions.isNotEmpty()) {
+                Text("排除原因：" + exclusions.entries.joinToString(" · ") { "${it.key.label} ${it.value} 块" }, style = style)
+            }
         }
         Text("规则可信程度：${analysis.confidence.label} · 分析耗时 ${analysis.durationMs} ms · 算法 v${ImageStateAnalyzer.VERSION}", style = style)
     }

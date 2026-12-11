@@ -117,6 +117,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     private var image: Uri? = null
     private val analysisCache = ImageAnalysisCache()
     private val analysisGeneration = AtomicLong()
+    @androidx.annotation.VisibleForTesting
+    internal var inputAnalyzer: (Bitmap, () -> Boolean) -> ImageStateAnalysis = ::analyzeBitmap
     var imageAnalysis by mutableStateOf<ImageStateAnalysis?>(null)
         private set
     var analyzingImage by mutableStateOf(false)
@@ -403,10 +405,6 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     fun cancel() {
         if (!cancellable) return
         cancelled.set(true)
-        if (analyzingImage) {
-            analysisGeneration.incrementAndGet()
-            analyzingImage = false
-        }
     }
     fun clearResult() = clearResult(true)
     fun clearResult(returnToProcess: Boolean) {
@@ -971,6 +969,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         imageAnalysis = null
         analyzingImage = true
         executor.execute {
+            // Input changes retire analysis. The run's cancellation flag only belongs
+            // to the queued preprocessing or inference job.
             val stop = { destroyed || analysisGeneration.get() != ticket }
             if (stop()) return@execute
             val start = android.os.SystemClock.elapsedRealtime()
@@ -981,7 +981,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                         val decoded = decodeBase(uri, maxEdge, 1.0)
                         try {
                             check(contentKey(uri, maxEdge, stop) == key) { "分析输入已变化" }
-                            analyzeBitmap(decoded.bitmap, stop)
+                            inputAnalyzer(decoded.bitmap, stop)
                         } finally {
                             decoded.bitmap.recycle()
                         }
@@ -1003,6 +1003,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         uri: Uri, settings: LabConfig, factor: Double, ticket: Long
     ): Pair<DecodedLabImage, PreprocessingDecision> {
         val stop = { destroyed || cancelled.get() }
+        if (stop()) throw CancellationException()
         val start = android.os.SystemClock.elapsedRealtime()
         val key = attemptAnalysis({ null }) { contentKey(uri, settings.maxEdge, stop) }
         val decoded = decodeBase(uri, settings.maxEdge, factor)
@@ -1015,9 +1016,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     contentKey(uri, settings.maxEdge, stop)
                 }
                 if (key == null || currentKey != key) {
-                    analyzeBitmap(decoded.bitmap, stop)
+                    inputAnalyzer(decoded.bitmap, stop)
                 } else {
-                    analysisCache.getOrAnalyze(key) { analyzeBitmap(decoded.bitmap, stop) }
+                    analysisCache.getOrAnalyze(key) { inputAnalyzer(decoded.bitmap, stop) }
                 }
             }
             runOnUiThread {
@@ -1203,6 +1204,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     "\n\n" + rounds.mapIndexed { i, r -> "第${i + 1}轮\n${r.log}" }.joinToString("\n\n") +
                     "\n模型 SHA256: " + modelHash
             try {
+                if (cancelled.get()) throw CancellationException("已取消")
                 if (!reuse || repeat > 1) restorationEngine.releaseSession()
                 val modelPkg = ModelPackage("lab-imported", "1", modelHash, file, block)
                 modelPkg.verify()
