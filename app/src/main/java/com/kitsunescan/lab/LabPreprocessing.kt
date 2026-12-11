@@ -7,6 +7,7 @@ import android.os.Debug
 import android.os.SystemClock
 import com.kitsunescan.restoration.*
 import com.kitsunescan.lab.tools.DiagnosticPng
+import com.kitsunescan.lab.tools.writeBackgroundAnalysis
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStream
@@ -14,6 +15,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 internal enum class LabPreprocessing(val label: String) {
+    AUTO("自动判断（实验）"),
     NONE("不处理"),
     GAUSSIAN_BINARY("高斯自适应二值化"),
     COLOR_ENHANCEMENT("保色白底增强（OpenCV）")
@@ -30,7 +32,7 @@ internal fun LabConfig.preprocessingKey(): LabConfig {
         offset = if (binarizationEnabled) offset else defaults.offset,
         scaleWindow = binarizationEnabled && scaleWindow,
         enhancement = when {
-            preprocessing != LabPreprocessing.COLOR_ENHANCEMENT -> defaults.enhancement
+            preprocessing != LabPreprocessing.COLOR_ENHANCEMENT && preprocessing != LabPreprocessing.AUTO -> defaults.enhancement
             enhancement.sharpen && enhancement.amount > 0.0 -> enhancement
             else -> enhancement.copy(minimumSigma = defaults.enhancement.minimumSigma,
                 sigmaDivisor = defaults.enhancement.sigmaDivisor,
@@ -57,21 +59,23 @@ internal fun JSONObject.recordPreprocessing(
     effectiveWindow: Int,
     scaleMs: Long,
     enhancement: EnhancementRun?,
-    colorMs: Long?
+    colorMs: Long?,
+    decision: PreprocessingDecision
 ) {
-    val color = config.colorOptions()
-    put("preprocessing_mode", config.preprocessing.name)
+    val color = decision.color
+    put("preprocessing_mode", decision.effective.name)
+    put("image_state_analysis", decision.toJson())
     put("preprocessing_stages", JSONArray(buildList {
         if (enhancement != null) add("color_enhancement")
         if (profile.scale != 1.0) add("inference_scale")
         if (color.enabled) add("color_preerase")
-        if (config.binarizationEnabled) add("gaussian_adaptive_threshold")
+        if (decision.binarize) add("gaussian_adaptive_threshold")
         add("model_input")
     }))
     put("binarization_enabled", config.binarizationEnabled)
-    put("window", if (config.binarizationEnabled) effectiveWindow else JSONObject.NULL)
-    put("offset", if (config.binarizationEnabled) profile.offset else JSONObject.NULL)
-    put("base_window", if (config.binarizationEnabled) profile.window else JSONObject.NULL)
+    put("window", if (decision.binarize) effectiveWindow else JSONObject.NULL)
+    put("offset", if (decision.binarize) profile.offset else JSONObject.NULL)
+    put("base_window", if (decision.binarize) profile.window else JSONObject.NULL)
     put("scale_window", profile.scaleWindow)
     put("base_width", base.width)
     put("base_height", base.height)
@@ -200,6 +204,7 @@ internal class PreprocessingResult(
             prepared.colorResult?.let { png("color_result.png", it) }
             prepared.colorMask?.let { png("color_mask.png", it) }
             png("preprocessed.png", bitmap)
+            writeBackgroundAnalysis(exportMetadata, zip)
             entry("metadata.json") { zip.write(exportMetadata.toString(2).toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }
         }

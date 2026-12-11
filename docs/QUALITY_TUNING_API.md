@@ -105,10 +105,10 @@ fun experiment(engine: AndroidRestorationEngine, model: ModelPackage, input: Bit
 
 ## Lab 操作与 ZIP
 
-1. 选模型、图像，调整推理参数；默认 FULL、镜像关闭、彩笔关闭。
+1. 选模型、图像，调整推理参数。默认 FULL、镜像关闭、彩笔关闭、高斯自适应二值化。选图后可在「图像预处理」查看 [背景分析并试用自动判断](IMAGE_STATE_ANALYSIS.md)。
 2. 开始处理，最后一轮保留快照。完成后 FULL/MASKED 与阈值可直接调整，拖动期间只运行最长边 1200 的可取消、序号校验预览，不阻断滑条；松手/切模式或键盘调整稳定后才全尺寸合成，未提交及合成期间禁止保存/导出。清理结果后才允许改变推理配置。
 3. 默认对比二值模型输入/AI 原始结果。可切换二值/当前合成、原始 AI/当前合成、彩色原图/彩笔预擦除、分数/阈值掩膜、彩笔掩膜/预擦除。左右共享缩放与平移；合成/掩膜交互预览为最近中心采样，细节验收用完整 ZIP。
-4. 保存 PNG 是本次合成的输入尺寸结果；导出 ZIP 不重新推理。现有 original.png、model_input.png、ai_raw.png、score.png、base_original.png（>1×）、metadata.json、run_log.txt 语义保持。增加 color_result.png/color_mask.png（开启时），ai_threshold_mask.png、composed_inference.png、result.png（输入尺寸）、score_f32le.bin。metadata 记录原始推理参数、当前合成策略、缓存合成耗时及网格。ZIP 含私人原始图，用户显式本地导出，不自动上传。
+4. 保存 PNG 是本次合成的输入尺寸结果；导出 ZIP 不重新推理。现有 original.png、model_input.png、ai_raw.png、score.png、base_original.png（>1×）、metadata.json、run_log.txt 语义保持。增加 color_result.png/color_mask.png（开启时），ai_threshold_mask.png、composed_inference.png、result.png（输入尺寸）、score_f32le.bin。metadata 记录原始推理参数、当前合成策略、缓存合成耗时及网格。自动识别实验另记 `image_state_analysis` 并按可用结果输出 `input_background_analysis.png`。ZIP 含私人原始图，用户显式本地导出，不自动上传。
 
 ## 自动验证与 S25 真机计划
 

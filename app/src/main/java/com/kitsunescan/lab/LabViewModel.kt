@@ -16,9 +16,11 @@ import androidx.compose.runtime.setValue
 import com.kitsunescan.lab.tools.*
 import com.kitsunescan.restoration.*
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -113,6 +115,14 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     var loadedModelTile by mutableStateOf<Int?>(null)
         private set
     private var image: Uri? = null
+    private val analysisCache = ImageAnalysisCache()
+    private val analysisGeneration = AtomicLong()
+    var imageAnalysis by mutableStateOf<ImageStateAnalysis?>(null)
+        private set
+    var analyzingImage by mutableStateOf(false)
+        private set
+    var runAnalysisSummary by mutableStateOf<String?>(null)
+        private set
     var sourceSize by mutableStateOf<Pair<Int, Int>?>(null)
         private set
     private var currentBaseBitmap: Bitmap? = null
@@ -328,7 +338,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 status = "参数已修改，请重新执行预处理"
                 lastReport = ""
             }
+            val inputChanged = config.maxEdge != updated.maxEdge
             config = updated
+            if (inputChanged) requestImageAnalysis()
             savedOptions.save(config, backends, unavailableSavedBackend)
         }
     }
@@ -345,7 +357,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             clearRunArtifacts()
             lastReport = ""
         }
+        val inputChanged = config.maxEdge != defaults.maxEdge
         config = defaults
+        if (inputChanged) requestImageAnalysis()
         unavailableSavedBackend = null
         selectedPolicy = QualityComposition()
         if (!preprocessingOnly) compareIndex = 0
@@ -384,7 +398,14 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         centerX = if (zoom == 1f) 0.5f else x.coerceIn(0f, 1f)
         centerY = if (zoom == 1f) 0.5f else y.coerceIn(0f, 1f)
     }
-    fun cancel() { if (cancellable) cancelled.set(true) }
+    fun cancel() {
+        if (!cancellable) return
+        cancelled.set(true)
+        if (analyzingImage) {
+            analysisGeneration.incrementAndGet()
+            analyzingImage = false
+        }
+    }
     fun clearResult() = clearResult(true)
     fun clearResult(returnToProcess: Boolean) {
         if (!available) return
@@ -503,6 +524,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         preprocessingResult?.close()
         preprocessingResult = null
         runParameters = null
+        runAnalysisSummary = null
         val prevOut = output
         val prevDiag = diagnostics
         val prevBase = currentBaseBitmap
@@ -527,6 +549,9 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     private fun selectImage(uri: Uri, restoring: Boolean) {
         if (!editable) return
         clearRunArtifacts()
+        analysisGeneration.incrementAndGet()
+        imageAnalysis = null
+        analyzingImage = false
         image = uri
         sourceSize = null
         val priorStatus = status
@@ -562,6 +587,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                         if (persist) "" else "（未取得长期访问权限，下次需重新选择）"
                 }, { if (restoring) "上次图片已不可访问，请重新选择" else "读取图片尺寸失败：${it.javaClass.simpleName}" })
                 if (restoring) status = priorStatus + "；" + status
+                if (measured.isSuccess) requestImageAnalysis()
                 controls(false)
             }
         }
@@ -912,6 +938,100 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    private fun contentKey(uri: Uri, maxEdge: Int, stop: () -> Boolean): ImageAnalysisKey {
+        val digest = MessageDigest.getInstance("SHA-256")
+        checkNotNull(contentResolver.openInputStream(uri)) { "无法读取分析输入" }.use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                if (stop()) throw CancellationException()
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return ImageAnalysisKey(digest.digest().joinToString("") { "%02x".format(it) }, maxEdge)
+    }
+
+    private fun <T> attemptAnalysis(onFailure: () -> T, block: () -> T): T = try {
+        block()
+    } catch (failure: CancellationException) {
+        throw failure
+    } catch (_: Exception) {
+        onFailure()
+    } catch (_: OutOfMemoryError) {
+        onFailure()
+    }
+
+    private fun requestImageAnalysis() {
+        val ticket = analysisGeneration.incrementAndGet()
+        val uri = image ?: return
+        val maxEdge = config.maxEdge
+        imageAnalysis = null
+        analyzingImage = true
+        executor.execute {
+            val stop = { destroyed || analysisGeneration.get() != ticket }
+            if (stop()) return@execute
+            val start = android.os.SystemClock.elapsedRealtime()
+            val analysis = try {
+                attemptAnalysis({ ImageStateAnalysis.failure(android.os.SystemClock.elapsedRealtime() - start) }) {
+                    val key = contentKey(uri, maxEdge, stop)
+                    analysisCache.getOrAnalyze(key) {
+                        val decoded = decodeBase(uri, maxEdge, 1.0)
+                        try {
+                            check(contentKey(uri, maxEdge, stop) == key) { "分析输入已变化" }
+                            analyzeBitmap(decoded.bitmap, stop)
+                        } finally {
+                            decoded.bitmap.recycle()
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                return@execute
+            }
+            runOnUiThread {
+                if (!stop()) {
+                    imageAnalysis = analysis
+                    analyzingImage = false
+                }
+            }
+        }
+    }
+
+    private fun decodeForRun(
+        uri: Uri, settings: LabConfig, factor: Double, ticket: Long
+    ): Pair<DecodedLabImage, PreprocessingDecision> {
+        val stop = { destroyed || cancelled.get() }
+        val start = android.os.SystemClock.elapsedRealtime()
+        val key = attemptAnalysis({ null }) { contentKey(uri, settings.maxEdge, stop) }
+        val decoded = decodeBase(uri, settings.maxEdge, factor)
+        try {
+            if (stop()) throw CancellationException()
+            val analysis = attemptAnalysis({ ImageStateAnalysis.failure(android.os.SystemClock.elapsedRealtime() - start) }) {
+                // Compare the encoded content around decode so a provider replacing the same URI
+                // cannot reuse a stale analysis. In that case analyze the already decoded run input.
+                val currentKey = if (key == null) null else attemptAnalysis({ null }) {
+                    contentKey(uri, settings.maxEdge, stop)
+                }
+                if (key == null || currentKey != key) {
+                    analyzeBitmap(decoded.bitmap, stop)
+                } else {
+                    analysisCache.getOrAnalyze(key) { analyzeBitmap(decoded.bitmap, stop) }
+                }
+            }
+            runOnUiThread {
+                if (!stop() && analysisGeneration.get() == ticket) {
+                    sourceSize = decoded.width to decoded.height
+                    imageAnalysis = analysis
+                    analyzingImage = false
+                }
+            }
+            return decoded to PreprocessingDecision(settings.preprocessing, analysis, settings.colorOptions())
+        } catch (failure: Throwable) {
+            decoded.bitmap.recycle()
+            throw failure
+        }
+    }
+
     private fun profileFor(settings: LabConfig): ProcessingProfile? {
         val win = if (settings.binarizationEnabled) settings.window.toIntOrNull() else 101
         val off = if (settings.binarizationEnabled) settings.offset.toIntOrNull() else 10
@@ -933,6 +1053,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val uri = image ?: return
         val settings = config
         val profile = profileFor(settings) ?: return
+        val analysisTicket = analysisGeneration.get()
         cancelled.set(false)
         clearRunArtifacts()
         controls(true)
@@ -949,17 +1070,17 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
             var enhancedPreview: Bitmap? = null
             var published = false
             try {
-                val decoded = decodeBase(uri, settings.maxEdge, profile.scale)
+                val (decoded, decision) = decodeForRun(uri, settings, profile.scale, analysisTicket)
                 val original = decoded.bitmap
                 base = original
                 if (cancelled.get()) throw CancellationException()
                 val start = android.os.SystemClock.elapsedRealtime()
-                if (settings.preprocessing == LabPreprocessing.COLOR_ENHANCEMENT) {
+                if (decision.enhance) {
                     enhanced = enhanceDocument(original, settings.enhancement, cancelled::get)
                 }
                 val modelSource = enhanced?.bitmap ?: original
-                val stages = ExperimentalImagePreprocessing.prepare(modelSource, profile, settings.binarizationEnabled,
-                    settings.colorOptions(), cancelled::get)
+                val stages = ExperimentalImagePreprocessing.prepare(modelSource, profile, decision.binarize,
+                    decision.color, cancelled::get)
                 prepared = stages
                 val elapsed = android.os.SystemClock.elapsedRealtime() - start
                 if (cancelled.get()) throw CancellationException()
@@ -976,8 +1097,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     "original" to stages.inferenceOriginal.takeIf { stages.colorResult != null },
                     "color" to stages.colorResult, "colorMask" to stages.colorMask)
                 stages.releaseInferenceOriginal()
-                val report = "仅执行预处理 · ${settings.preprocessing.label} · ${result.width}×${result.height} · ${elapsed}ms" +
-                    (enhanced?.let { "\n${it.report}" } ?: "")
+                val report = "仅执行预处理 · ${decision.effective.label} · ${result.width}×${result.height} · ${elapsed}ms" +
+                    (enhanced?.let { "\n${it.report}" } ?: "") + "\n" + decision.summary
                 val metadata = org.json.JSONObject().apply {
                     put("schema_version", 1)
                     put("run_kind", "preprocessing_only")
@@ -986,10 +1107,10 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     put("source_height", decoded.height)
                     put("width", result.width)
                     put("height", result.height)
-                    if (settings.binarizationEnabled) put("scale", profile.scale)
+                    if (decision.binarize) put("scale", profile.scale)
                     recordPreprocessing(settings, profile, original, result.width, result.height, stages.effectiveWindow,
-                        stages.scaleMs, enhanced, stages.colorPreeraseMs)
-                    if (settings.binarizationEnabled && profile.scale == 1.0) put("interpolation", profile.interpolation.name)
+                        stages.scaleMs, enhanced, stages.colorPreeraseMs, decision)
+                    if (decision.binarize && profile.scale == 1.0) put("interpolation", profile.interpolation.name)
                 }
                 val snapshot = PreprocessingResult(original, stages, enhancedPng, inferenceOriginalPng, metadata, report)
                 runOnUiThread {
@@ -1002,6 +1123,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                         return@runOnUiThread
                     }
                     preprocessingResult = snapshot
+                    runAnalysisSummary = decision.summary
                     comparisonPreviews = previews
                     displayBase = before
                     displayEnhanced = enhancedPreview
@@ -1049,19 +1171,13 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
         val maxEdge = settings.maxEdge
         val profile = profileFor(settings) ?: return
         val factor = profile.scale
-        val enhance = settings.preprocessing == LabPreprocessing.COLOR_ENHANCEMENT
+        val analysisTicket = analysisGeneration.get()
         val cores = settings.threads
         val chosen = backends[settings.backendIndex]
         val noFallback = settings.strict
         val blendMode = BlendMode.entries[settings.blendIndex]
         val sampleEvery = settings.sampleEvery
         val reuse = settings.reuseSession
-        val quality = QualityInferenceOptions(
-            mirror = if (settings.mirror) MirrorEnhancement.HORIZONTAL_FLIP else MirrorEnhancement.NONE,
-            color = settings.colorOptions(),
-            binarizationEnabled = settings.binarizationEnabled,
-            halo = settings.halo
-        )
         val policy = selectedComposition()
         if (repeat > 1 && !reuse) {
             status = "连续测试请先勾选 Session 复用"; return
@@ -1088,7 +1204,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 if (!reuse || repeat > 1) restorationEngine.releaseSession()
                 val modelPkg = ModelPackage("lab-imported", "1", modelHash, file, block)
                 modelPkg.verify()
-                val decoded = decodeBase(uri, maxEdge, factor)
+                val (decoded, decision) = decodeForRun(uri, settings, factor, analysisTicket)
+                val enhance = decision.enhance
                 val flattened = decoded.bitmap
                 baseImage = flattened
 
@@ -1104,7 +1221,12 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                 val experimental = ExperimentalRestorationOptions(
                     blendMode = blendMode,
                     sampleEvery = sampleEvery,
-                    quality = quality,
+                    quality = QualityInferenceOptions(
+                        mirror = if (settings.mirror) MirrorEnhancement.HORIZONTAL_FLIP else MirrorEnhancement.NONE,
+                        color = decision.color,
+                        binarizationEnabled = decision.binarize,
+                        halo = settings.halo
+                    ),
                     composition = policy
                 )
 
@@ -1157,7 +1279,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     }
                     val exec = out.execution
                     val enhancementMs = enhanced?.elapsedMs ?: 0L
-                    val roundLog = listOfNotNull(enhanced?.report, exec.diagnosticSummary).joinToString("\n")
+                    val roundLog = listOfNotNull(enhanced?.report, exec.diagnosticSummary, decision.summary).joinToString("\n")
                     rounds.add(BenchmarkRound(exec.totalMs + enhancementMs, exec.ortRunMs,
                         exec.peakSampledPssMiB, exec.sessionHit, roundLog))
                     if (repeat > 1) {
@@ -1195,7 +1317,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                                 put("tile", block)
                                 put("halo", settings.halo)
                                 recordPreprocessing(settings, profile, flattened, cfg.inferenceWidth, cfg.inferenceHeight,
-                                    cfg.effectiveWindow, exec.scaleMs, enhanced, diag.colorPreeraseMs)
+                                    cfg.effectiveWindow, exec.scaleMs, enhanced, diag.colorPreeraseMs, decision)
                                 if (enhanced != null) put("total_with_enhancement_ms", exec.totalMs + enhancementMs)
                                 put("restore_grid_ms", exec.restoreGridMs)
                                 put("threads", cores)
@@ -1237,6 +1359,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                                 comparisonPreviews = comparisons
                                 composition = policy
                                 runParameters = parameters
+                                runAnalysisSummary = decision.summary
                                 composedPreview = images.first
                                 maskPreview = images.second
                                 postPreviews = initialPreviews.filterKeys { it != QualityImage.COMPOSED && it != QualityImage.THRESHOLD_MASK }
@@ -1300,6 +1423,7 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
 
     override fun onCleared() {
         destroyed = true
+        analysisGeneration.incrementAndGet()
         cancelled.set(true)
         previewGeneration.incrementAndGet()
         handler.removeCallbacks(adjustment)

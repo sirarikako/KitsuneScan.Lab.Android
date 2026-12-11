@@ -205,10 +205,12 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                 } ?: Text("选择图片后显示尺寸与像素上限。")
             }
             Group("03 图像预处理", c.preprocessing.label, true) {
+                ImageAnalysisSummary(vm)
+                HorizontalDivider()
                 Choice("预处理方式", c.preprocessing, LabPreprocessing.entries.map { it to it.label }, enabled) { mode ->
                     vm.updateConfig { it.copy(preprocessing = mode) }
                 }
-                if (c.preprocessing == LabPreprocessing.COLOR_ENHANCEMENT) {
+                if (c.preprocessing == LabPreprocessing.COLOR_ENHANCEMENT || c.preprocessing == LabPreprocessing.AUTO) {
                     EnhancementControls(c, enabled, vm)
                 }
                 if (c.binarizationEnabled) {
@@ -263,6 +265,43 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
             OutlinedButton(enabled = vm.canPreprocess, onClick = vm::preprocess, modifier = Modifier.weight(1f)) { Text("仅执行预处理") }
             Button(enabled = vm.canRun, onClick = { vm.start() }, modifier = Modifier.weight(1f)) { Text("执行完整处理") }
         }
+    }
+}
+
+@Composable
+private fun ImageAnalysisSummary(vm: LabViewModel) {
+    val analysis = vm.imageAnalysis
+    val style = MaterialTheme.typography.bodySmall
+    val actual = if (vm.config.preprocessing == LabPreprocessing.AUTO) analysis?.recommended else vm.config.preprocessing
+    val result = when {
+        vm.analyzingImage -> "正在分析…"
+        analysis?.failed == true -> "分析失败"
+        analysis != null -> analysis.state.label
+        vm.sourceSize == null -> "未选择图片"
+        else -> "尚未分析"
+    }
+    Text("图像自动识别", style = MaterialTheme.typography.titleSmall)
+    Text(buildString {
+        appendLine("识别结果：$result")
+        appendLine("判断依据：${analysis?.reasons?.joinToString("、") { it.label } ?: "—"}")
+        appendLine("推荐处理：${analysis?.recommended?.label ?: "—"}")
+        append("实际将执行：${actual?.label ?: "待分析"}")
+    }, style = style)
+    var details by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { details = !details }, enabled = analysis != null) {
+        Text(if (details) "详细分析数据　⌃" else "详细分析数据　⌄")
+    }
+    if (details && analysis != null) {
+        fun decimal(value: Double?) = value?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "—"
+        fun percent(value: Double) = "${decimal(value * 100)}%"
+        analysis.metrics?.let { m ->
+            Text("背景亮度中位数 ${m.backgroundMedian ?: "—"} · P10 ${m.backgroundP10 ?: "—"} · P90 ${m.backgroundP90 ?: "—"}", style = style)
+            Text("背景标准差 ${decimal(m.backgroundStddev)} · 亮度差 ${m.backgroundRange ?: "—"} · 色偏 ${decimal(m.backgroundChroma)}", style = style)
+            Text("全局亮度 P10 / P50 / P90 / P95 / P99：${m.globalP10} / ${m.globalP50} / ${m.globalP90} / ${m.globalP95} / ${m.globalP99}", style = style)
+            Text("近白 ${percent(m.nearWhite)} · 近黑 ${percent(m.nearBlack)} · 中间灰度 ${percent(m.middleGray)}", style = style)
+            Text("黑白合计 ${percent(m.binaryExtremes)} · 彩色 ${percent(m.colored)} · 有效背景 ${percent(m.backgroundCoverage)}", style = style)
+        }
+        Text("规则可信程度：${analysis.confidence.label} · 分析耗时 ${analysis.durationMs} ms · 算法 v${ImageStateAnalyzer.VERSION}", style = style)
     }
 }
 
@@ -486,6 +525,7 @@ private fun ResultControls(vm: LabViewModel, save: () -> Unit, export: () -> Uni
         }
         return
     }
+    vm.runAnalysisSummary?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     val policy = vm.selectedPolicy
     Group("01 基础合成", vm.compositionSummary, true) {
         Choice("输出模式", vm.modeIndex, listOf(0 to "完整修复 FULL", 1 to "掩膜修复 MASKED",
