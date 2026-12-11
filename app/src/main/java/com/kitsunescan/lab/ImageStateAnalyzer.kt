@@ -29,13 +29,11 @@ internal enum class AnalysisConfidence(val label: String) {
 
 internal data class ImageAnalysisMetrics(
     val globalP10: Int, val globalP50: Int, val globalP90: Int, val globalP95: Int, val globalP99: Int,
-    val nearWhite: Double, val nearBlack: Double, val middleGray: Double, val colored: Double,
+    val nearWhite: Double, val nearBlack: Double, val middleGray: Double, val binaryExtremes: Double, val colored: Double,
     val backgroundMedian: Int?, val backgroundP10: Int?, val backgroundP90: Int?,
     val backgroundStddev: Double?, val backgroundRange: Int?, val backgroundChroma: Double?,
     val backgroundCoverage: Double
-) {
-    val binaryExtremes get() = nearWhite + nearBlack
-}
+)
 
 internal data class ImageStateAnalysis(
     val state: ImageState,
@@ -162,12 +160,14 @@ internal object ImageStateAnalyzer {
         val stddev = if (sorted.isEmpty()) null else sqrt(sorted.sumOf { (it - mean) * (it - mean) } / sorted.size)
         val chroma = valid.map { it.second }.sorted().let { it.getOrNull(it.size / 2) }
         val count = width * height
-        val white = (NEAR_WHITE..255).sumOf { global[it] }.toDouble() / count
-        val black = (0..NEAR_BLACK).sumOf { global[it] }.toDouble() / count
+        val white = (NEAR_WHITE..255).sumOf { global[it] }
+        val black = (0..NEAR_BLACK).sumOf { global[it] }
+        val extremes = white + black
+        fun ratio(pixels: Int) = pixels.toDouble() / count
         val metrics = ImageAnalysisMetrics(
             percentile(global, count, 0.10), percentile(global, count, 0.50),
             percentile(global, count, 0.90), percentile(global, count, 0.95), percentile(global, count, 0.99),
-            white, black, (1.0 - white - black).coerceAtLeast(0.0), colored.toDouble() / count,
+            ratio(white), ratio(black), ratio(count - extremes), ratio(extremes), ratio(colored),
             median, p10, p90, stddev, if (p10 != null && p90 != null) p90 - p10 else null, chroma, coverage
         )
         val (state, reasons) = classify(width, height, metrics)

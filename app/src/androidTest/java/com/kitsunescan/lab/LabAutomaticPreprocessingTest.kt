@@ -126,18 +126,23 @@ class LabAutomaticPreprocessingTest {
             binary.eraseColor(Color.WHITE)
             val canvas = Canvas(binary)
             val paint = Paint().apply { color = Color.BLACK }
-            for (y in 16 until 368 step 48) {
-                for (x in 16 until 304 step 48) {
+            for (y in 18 until 368 step 48) {
+                for (x in 18 until 304 step 48) {
                     canvas.drawRect(x.toFloat(), y.toFloat(), (x + 16).toFloat(), (y + 16).toFloat(), paint)
                 }
             }
             val bytes = java.io.ByteArrayOutputStream().use {
-                assertTrue(binary.compress(Bitmap.CompressFormat.JPEG, 70, it))
+                assertTrue(binary.compress(Bitmap.CompressFormat.JPEG, 75, it))
                 it.toByteArray()
             }
             val jpeg = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
-            try { assertEquals(ImageState.BINARIZED, analyzeBitmap(jpeg) { false }.state) }
-            finally { jpeg.recycle() }
+            try {
+                val analysis = analyzeBitmap(jpeg) { false }
+                assertEquals(ImageState.BINARIZED, analysis.state)
+                assertTrue("Unaligned glyph edges should introduce some JPEG gray pixels", analysis.metrics!!.middleGray > 0)
+            } finally {
+                jpeg.recycle()
+            }
 
             binary.eraseColor(Color.TRANSPARENT)
             canvas.drawRect(40f, 40f, 125f, 150f, Paint().apply { color = Color.DKGRAY })
