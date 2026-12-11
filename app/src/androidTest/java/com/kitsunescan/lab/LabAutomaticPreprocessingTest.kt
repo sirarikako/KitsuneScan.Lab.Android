@@ -1,3 +1,5 @@
+@file:OptIn(com.kitsunescan.restoration.ExperimentalRestorationApi::class)
+
 package com.kitsunescan.lab
 
 import android.content.Context
