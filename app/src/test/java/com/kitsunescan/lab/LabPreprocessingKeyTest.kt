@@ -15,7 +15,7 @@ class LabPreprocessingKeyTest {
                 config.copy(maxEdge = 1600), config.copy(scaleIndex = 2), config.copy(interpolationIndex = 1),
                 config.copy(colorEnabled = false), config.copy(colorIndex = 0), config.copy(colorMethodIndex = 0),
                 config.copy(colorStrength = 75), config.copy(colorDilation = 2),
-                config.copy(preprocessing = LabPreprocessing.entries[(mode.ordinal + 1) % 3])
+                config.copy(preprocessing = LabPreprocessing.entries[(mode.ordinal + 1) % LabPreprocessing.entries.size])
             )
             activeChanges.forEach { assertNotEquals(mode.name, key, it.preprocessingKey()) }
             assertEquals(key, config.copy(backendIndex = 1, threads = 8, reuseSession = false, halo = 32,
@@ -34,7 +34,17 @@ class LabPreprocessingKeyTest {
             val gaussianChanges = listOf(config.copy(window = "71"), config.copy(offset = "12"), config.copy(scaleWindow = true))
             gaussianChanges.forEach { assertEquals(mode == LabPreprocessing.GAUSSIAN_BINARY, key != it.preprocessingKey()) }
             val enhancement = config.copy(enhancement = config.enhancement.copy(gamma = 1.9))
-            assertEquals(mode == LabPreprocessing.COLOR_ENHANCEMENT, key != enhancement.preprocessingKey())
+            assertEquals(mode == LabPreprocessing.COLOR_ENHANCEMENT || mode == LabPreprocessing.AUTO,
+                key != enhancement.preprocessingKey())
         }
+    }
+
+    @Test
+    fun autoOnlyTracksEnhancementOptionsWhenTheRecommendationCanUseThem() {
+        val auto = LabConfig(preprocessing = LabPreprocessing.AUTO)
+        val edited = auto.copy(enhancement = auto.enhancement.copy(gamma = 1.9))
+        assertEquals(auto.preprocessingKey(LabPreprocessing.NONE), edited.preprocessingKey(LabPreprocessing.NONE))
+        assertNotEquals(auto.preprocessingKey(LabPreprocessing.COLOR_ENHANCEMENT),
+            edited.preprocessingKey(LabPreprocessing.COLOR_ENHANCEMENT))
     }
 }

@@ -233,6 +233,7 @@ class DiagnosticExport(
                 entry("score_f32le.bin") { cache.writeScores(zip) }
             }
             entry("result.png") { check(output.bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) }
+            writeBackgroundAnalysis(exportMetadata, zip)
             entry("metadata.json") { zip.write(exportMetadata.toString(2).toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }
         }

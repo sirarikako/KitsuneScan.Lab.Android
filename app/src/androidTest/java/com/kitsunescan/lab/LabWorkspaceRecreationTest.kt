@@ -368,16 +368,57 @@ class LabWorkspaceRecreationTest {
                             assertZipPixels(full, "color_mask.png", preview, "color_mask.png", 647, 626)
                         }
                     }
+                    var analysisBeforeThreshold: ImageStateAnalysis? = null
                     scenario.onActivity { a ->
+                        analysisBeforeThreshold = a.lab.imageAnalysis
                         a.lab.changeThreshold(8)
                         a.lab.finishThreshold()
                     }
                     awaitIdle(scenario)
                     scenario.onActivity { a ->
+                        assertSame(analysisBeforeThreshold, a.lab.imageAnalysis)
                         a.lab.clearResult()
                         assertFalse(a.lab.canExport)
                         assertFalse(context.cacheDir.listFiles().orEmpty().any { it.name.startsWith("lab-stage-") })
                     }
+                    // Exercise AUTO through the real inference entry point with a known dark paper input.
+                    val autoSource = File.createTempFile("workspace-auto-", ".png", context.cacheDir)
+                    try {
+                        val darkPaper = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888)
+                        try {
+                            darkPaper.eraseColor(android.graphics.Color.rgb(215, 215, 215))
+                            autoSource.outputStream().use { assertTrue(darkPaper.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                        } finally { darkPaper.recycle() }
+                        scenario.onActivity { a ->
+                            a.lab.updateConfig { it.copy(preprocessing = LabPreprocessing.AUTO, scaleIndex = 0) }
+                            a.lab.selectImage(Uri.fromFile(autoSource))
+                        }
+                        awaitIdle(scenario)
+                        scenario.onActivity { it.lab.start() }
+                        awaitIdle(scenario)
+                        scenario.onActivity { a ->
+                            assertTrue(a.lab.status, a.lab.hasCache && a.lab.canExport)
+                            assertEquals(ImageState.RAW_LIKE, a.lab.imageAnalysis?.state)
+                            a.lab.saveZip(Uri.fromFile(zip))
+                        }
+                        awaitIdle(scenario)
+                        ZipFile(zip).use { archive ->
+                            val metadata = archive.metadata()
+                            val selection = metadata.getJSONObject("image_state_analysis")
+                            assertEquals("AUTO", selection.getString("requested_preprocessing"))
+                            assertEquals("COLOR_ENHANCEMENT", selection.getString("effective_preprocessing"))
+                            assertEquals("COLOR_ENHANCEMENT", metadata.getString("preprocessing_mode"))
+                            assertTrue(metadata.getBoolean("color_preerase"))
+                            assertFalse(metadata.getBoolean("binarization_enabled"))
+                            assertTrue(archive.getEntry("base_preprocessed.png") != null)
+                            assertTrue(archive.getEntry("input_background_analysis.png") != null)
+                            val modelInput = archive.getInputStream(archive.getEntry("model_input.png")).use {
+                                checkNotNull(BitmapFactory.decodeStream(it))
+                            }
+                            try { assertTrue(android.graphics.Color.red(modelInput.getPixel(20, 20)) >= 245) }
+                            finally { modelInput.recycle() }
+                        }
+                    } finally { autoSource.delete() }
                 } finally {
                     scenario.onActivity { it.lab.cancel() }
                     awaitIdle(scenario)
