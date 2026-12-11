@@ -62,7 +62,10 @@ class LabPreferencesTest {
         try {
             val backends = listOf(Backend.CPU, Backend.NPU)
             assertTrue(LabPreferences(prefs).load(backends).binarizationEnabled)
-            val original = LabConfig(importTile = 256, maxEdge = 1600, scaleIndex = 2, binarizationEnabled = false,
+            prefs.edit().putString("labConfigV1", """{"binarizationEnabled":false}""").commit()
+            assertEquals(LabPreprocessing.NONE, LabPreferences(prefs).load(backends).preprocessing)
+            val original = LabConfig(importTile = 256, maxEdge = 1600, scaleIndex = 2, preprocessing = LabPreprocessing.COLOR_ENHANCEMENT,
+                enhancement = ColorEnhancementOptions(backgroundEdge = 480, sharpen = false, gamma = 1.25),
                 interpolationIndex = 1, scaleWindow = true, window = "71", offset = "17", mirror = true,
                 colorEnabled = true, colorIndex = 0, colorMethodIndex = 1, colorStrength = 76,
                 colorDilation = 2, backendIndex = 1, strict = true, blendIndex = 1,

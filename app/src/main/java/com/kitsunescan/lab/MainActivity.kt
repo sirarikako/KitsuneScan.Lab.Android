@@ -37,6 +37,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -150,7 +153,8 @@ private fun LabWorkspace(vm: LabViewModel) {
     }
     if (confirmZip) AlertDialog(onDismissRequest = { confirmZip = false },
         title = { Text("导出画质实验数据") },
-        text = { Text("ZIP 包含原始文档（含手写）、模型输入、AI 结果、分数图及运行参数。仅保存到你选择的位置，不自动上传。分享前请确认隐私。") },
+        text = { Text(if (vm.preprocessingOnly) "ZIP 包含原始文档（含手写）、实际执行的预处理阶段和运行参数。仅保存到你选择的位置。"
+            else "ZIP 包含原始文档（含手写）、模型输入、AI 结果、分数图及运行参数。仅保存到你选择的位置，不自动上传。分享前请确认隐私。") },
         confirmButton = { TextButton(enabled = vm.canExport, onClick = { confirmZip = false; zip.launch("kitsunescan-quality.zip") }) { Text("选择保存位置") } },
         dismissButton = { TextButton(onClick = { confirmZip = false }) { Text("取消") } })
 }
@@ -196,30 +200,35 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                 vm.grid?.let { g ->
                     Text("原图：${g.sourceWidth} × ${g.sourceHeight}")
                     Text("基础 / 最终输出：${g.baseWidth} × ${g.baseHeight}")
-                    Text("推理：${g.inferenceWidth} × ${g.inferenceHeight} · ${String.format(Locale.ROOT, "%.2f", g.pixels / 1_000_000.0)} MP")
+                    Text("预处理 / 推理：${g.inferenceWidth} × ${g.inferenceHeight} · ${String.format(Locale.ROOT, "%.2f", g.pixels / 1_000_000.0)} MP")
                     if (!g.valid) Text("超过1200万像素，请降低倍率或基础最长边", color = MaterialTheme.colorScheme.error)
                 } ?: Text("选择图片后显示尺寸与像素上限。")
             }
-            Group("03 图像预处理", "${if (c.binarizationEnabled) "高斯 ${c.window} / ${c.offset}" else "二值化关闭"} · 彩笔${if (c.colorEnabled) "开启" else "关闭"}", true) {
-                Toggle("彩笔预擦除（可能擦除彩色印刷内容）", c.colorEnabled, enabled) { v -> vm.updateConfig { it.copy(colorEnabled = v) } }
-                if (c.colorEnabled) {
-                    Choice("彩笔颜色", c.colorIndex, listOf(0 to "红色", 1 to "蓝色", 2 to "红蓝"), enabled) { v -> vm.updateConfig { it.copy(colorIndex = v) } }
-                    val names = mapOf("COMBINED" to "综合识别", "HSV" to "HSV", "RGB" to "RGB 通道差值", "LAB" to "Lab 色彩", "LOCAL" to "局部背景颜色校正")
-                    Choice("彩笔检测方法", c.colorMethodIndex, InkDetection.entries.map { it.ordinal to (names[it.name] ?: it.name) }, enabled) { v -> vm.updateConfig { it.copy(colorMethodIndex = v) } }
-                    Text("彩笔识别强度：${c.colorStrength}")
-                    Slider(c.colorStrength.toFloat(), { n -> vm.updateConfig { it.copy(colorStrength = n.roundToInt()) } }, enabled = enabled, valueRange = 0f..100f)
-                    Choice("彩笔掩膜扩张（推理像素）", c.colorDilation, (0..3).map { it to "$it px" }, enabled) { v -> vm.updateConfig { it.copy(colorDilation = v) } }
+            Group("03 图像预处理", c.preprocessing.label, true) {
+                Choice("预处理方式", c.preprocessing, LabPreprocessing.entries.map { it to it.label }, enabled) { mode ->
+                    vm.updateConfig { it.copy(preprocessing = mode) }
                 }
-                HorizontalDivider()
-                Toggle("高斯自适应二值化", c.binarizationEnabled, enabled) { v -> vm.updateConfig { it.copy(binarizationEnabled = v) } }
+                if (c.preprocessing == LabPreprocessing.COLOR_ENHANCEMENT) {
+                    EnhancementControls(c, enabled, vm)
+                }
                 if (c.binarizationEnabled) {
-                OutlinedTextField(c.window, { v -> vm.updateConfig { it.copy(window = v) } }, enabled = enabled, singleLine = true,
-                    label = { Text("局部窗口（11–151 奇数）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(c.offset, { v -> vm.updateConfig { it.copy(offset = v) } }, enabled = enabled, singleLine = true,
-                    label = { Text("二值化偏移（0–30）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-                Toggle("高斯窗口随推理倍率调整", c.scaleWindow, enabled) { v -> vm.updateConfig { it.copy(scaleWindow = v) } }
-                } else {
-                    Text("直接使用 RGB 图像进行推理（实验模式）；保留其他预处理。", style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                    OutlinedTextField(c.window, { v -> vm.updateConfig { it.copy(window = v) } }, enabled = enabled, singleLine = true,
+                        label = { Text("局部窗口（11–151 奇数）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(c.offset, { v -> vm.updateConfig { it.copy(offset = v) } }, enabled = enabled, singleLine = true,
+                        label = { Text("二值化偏移（0–30）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    Toggle("高斯窗口随推理倍率调整", c.scaleWindow, enabled) { v -> vm.updateConfig { it.copy(scaleWindow = v) } }
+                }
+                Group("彩笔预擦除", if (c.colorEnabled) "开启" else "关闭", false) {
+                    Toggle("彩笔预擦除（可能擦除彩色印刷内容）", c.colorEnabled, enabled) { v -> vm.updateConfig { it.copy(colorEnabled = v) } }
+                    if (c.colorEnabled) {
+                        Choice("彩笔颜色", c.colorIndex, listOf(0 to "红色", 1 to "蓝色", 2 to "红蓝"), enabled) { v -> vm.updateConfig { it.copy(colorIndex = v) } }
+                        val names = mapOf("COMBINED" to "综合识别", "HSV" to "HSV", "RGB" to "RGB 通道差值", "LAB" to "Lab 色彩", "LOCAL" to "局部背景颜色校正")
+                        Choice("彩笔检测方法", c.colorMethodIndex, InkDetection.entries.map { it.ordinal to (names[it.name] ?: it.name) }, enabled) { v -> vm.updateConfig { it.copy(colorMethodIndex = v) } }
+                        Text("彩笔识别强度：${c.colorStrength}")
+                        Slider(c.colorStrength.toFloat(), { n -> vm.updateConfig { it.copy(colorStrength = n.roundToInt()) } }, enabled = enabled, valueRange = 0f..100f)
+                        Choice("彩笔掩膜扩张（推理像素）", c.colorDilation, (0..3).map { it to "$it px" }, enabled) { v -> vm.updateConfig { it.copy(colorDilation = v) } }
+                    }
                 }
             }
             Group("04 AI 推理", "Halo ${c.halo} · " + if (c.mirror) "水平镜像双次推理" else "单次推理", false) {
@@ -248,12 +257,73 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
         Text("本次合成：${vm.compositionSummary} · 自动记忆", style = MaterialTheme.typography.bodySmall)
         TextButton(enabled = enabled, onClick = { confirmReset = true }) { Text("恢复默认参数") }
         vm.unavailableSavedBackend?.let { Text("上次后端 $it 不可用，请在运行环境重新选择。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        if (vm.grid?.valid == false) Text("推理尺寸超过1200万像素，请调整图像尺寸组。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        if (vm.grid?.valid == false) Text("预处理 / 推理尺寸超过1200万像素，请调整图像尺寸组。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        if (vm.canClear && !vm.hasCache) TextButton(onClick = vm::clearResult) { Text("清理结果") }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (vm.canClear && !vm.hasCache) OutlinedButton(onClick = vm::clearResult) { Text("清理结果") }
-            Button(enabled = vm.canRun, onClick = { vm.start() }, modifier = Modifier.weight(1f)) { Text("开始处理") }
+            OutlinedButton(enabled = vm.canPreprocess, onClick = vm::preprocess, modifier = Modifier.weight(1f)) { Text("仅执行预处理") }
+            Button(enabled = vm.canRun, onClick = { vm.start() }, modifier = Modifier.weight(1f)) { Text("执行完整处理") }
         }
     }
+}
+
+@Composable
+private fun EnhancementControls(c: LabConfig, enabled: Boolean, vm: LabViewModel) {
+    val options = c.enhancement
+    fun update(change: (com.kitsunescan.restoration.ColorEnhancementOptions) -> com.kitsunescan.restoration.ColorEnhancementOptions) =
+        vm.updateConfig { it.copy(enhancement = change(it.enhancement)) }
+
+    EnhancementSlider("背景估计长边", options.backgroundEdge, 160..640 step 10, enabled, " px") {
+        update { e -> e.copy(backgroundEdge = it) }
+    }
+    EnhancementSlider("黑点截断", (options.blackClip * 100).roundToInt(), 0..40, enabled, decimal = true) {
+        update { e -> e.copy(blackClip = it / 100.0) }
+    }
+    EnhancementSlider("白点截断", (options.whiteClip * 100).roundToInt(), 70..100, enabled, decimal = true) {
+        update { e -> e.copy(whiteClip = it / 100.0) }
+    }
+    EnhancementSlider("Gamma", (options.gamma * 100).roundToInt(), 50..300, enabled, decimal = true) {
+        update { e -> e.copy(gamma = it / 100.0) }
+    }
+    Toggle("精细锐化", options.sharpen, enabled) { update { e -> e.copy(sharpen = it) } }
+    if (options.sharpen) {
+        EnhancementSlider("锐化强度", (options.amount * 100).roundToInt(), 0..150, enabled, decimal = true) {
+            update { e -> e.copy(amount = it / 100.0) }
+        }
+    }
+    Group("高级参数", "闭运算 ${options.closingKernel} · 背景平滑 ${options.smoothingKernel}", false) {
+        EnhancementSlider("椭圆闭运算核", options.closingKernel, 3..41 step 2, enabled) {
+            update { e -> e.copy(closingKernel = it) }
+        }
+        EnhancementSlider("高斯背景平滑核", options.smoothingKernel, 3..51 step 2, enabled) {
+            update { e -> e.copy(smoothingKernel = it) }
+        }
+        if (options.sharpen) {
+            EnhancementSlider("最小 Sigma", (options.minimumSigma * 100).roundToInt(), 30..200, enabled, decimal = true) {
+                update { e -> e.copy(minimumSigma = it / 100.0) }
+            }
+            EnhancementSlider("Sigma 分辨率除数", options.sigmaDivisor, 800..3200 step 50, enabled) {
+                update { e -> e.copy(sigmaDivisor = it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnhancementSlider(
+    label: String,
+    value: Int,
+    range: IntProgression,
+    enabled: Boolean,
+    suffix: String = "",
+    decimal: Boolean = false,
+    onChange: (Int) -> Unit
+) {
+    val display = if (decimal) String.format(Locale.ROOT, "%.2f", value / 100.0) else value.toString()
+    Text("$label　$display$suffix", style = MaterialTheme.typography.bodySmall)
+    Slider(value.toFloat(), { position ->
+        onChange(range.first + ((position - range.first) / range.step).roundToInt() * range.step)
+    }, enabled = enabled, valueRange = range.first.toFloat()..range.last.toFloat(),
+        modifier = Modifier.semantics { contentDescription = label; stateDescription = display + suffix })
 }
 
 @Composable
@@ -407,6 +477,15 @@ private fun ComparisonImage(bitmap: Bitmap?, label: String, vm: LabViewModel, mo
 @Composable
 private fun ResultControls(vm: LabViewModel, save: () -> Unit, export: () -> Unit) {
     HorizontalDivider()
+    if (vm.preprocessingOnly) {
+        Text(vm.status, style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { vm.navigate(0) }) { Text("返回配置") }
+            OutlinedButton(enabled = vm.canExport, onClick = export) { Text("实验 ZIP") }
+            Button(enabled = vm.canSave, onClick = save) { Text("保存 PNG") }
+        }
+        return
+    }
     val policy = vm.selectedPolicy
     Group("01 基础合成", vm.compositionSummary, true) {
         Choice("输出模式", vm.modeIndex, listOf(0 to "完整修复 FULL", 1 to "掩膜修复 MASKED",

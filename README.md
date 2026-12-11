@@ -4,6 +4,24 @@ STRnet2 Android 可行性验证及主 App 共用引擎工程，非主扫描 App�
 
 以下 P0/P1 与版本记录为历史实验基线，当前构建及验收方针见 [引擎交付](docs/ENGINE_DELIVERY.md#跨仓开发与验收)。同仓功能 PR 自动按精确 head SHA 检出并验证候选，同时核对合并兼容性；`workflow_dispatch`（支持 `verification_only`）保留为备用方式。含受限运行时或权重的产物只在许可允许且仅本人可访问的渠道交付，不能以固定签名或加密代替授权，不上传未经授权的公开 Artifact。当前 CI 中 `standard` Debug APK 继续作为公开 Actions Artifact 交付，`qnnExperimental` APK 仅在同仓受信任触发（`main` `push`、同仓 `pull_request` 或 `workflow_dispatch`，排除 Fork PR）且配置 `PRIVATE_RELEASE_TOKEN` 与 `PRIVATE_RELEASE_REPO` 后推送至所有者私有仓库 Release（`lab-qnn-main` / `lab-qnn-pr-<PR号>`，每次 CI 自动递增 `versionCode` 并带构建号与短 SHA，公开 Artifact 仅保留文本审计清单）。
 
+## Android Lab 图像预处理
+
+在「图像预处理」选择不处理、高斯自适应二值化或保色白底增强（OpenCV）。默认沿用高斯二值化，旧设置中关闭二值化会迁移为「不处理」。彩笔预擦除是独立选项，切换模式保留彩笔参数，掩膜扩张以推理网格像素计算。彩笔预擦除可能误擦彩色印刷内容。
+
+| 模式 | 从基础图像生成模型输入 |
+| --- | --- |
+| 不处理 | 按推理倍率缩放 → 可选彩笔预擦除 → RGB |
+| 高斯自适应二值化 | 按推理倍率缩放 → 可选彩笔预擦除 → 高斯二值化 |
+| 保色白底增强 | 整页保色增强 → 按推理倍率缩放 → 可选彩笔预擦除 → RGB |
+
+保色增强维持基础图的尺寸和坐标。默认采用 320 px 背景缩图、17×17 椭圆闭运算、21×21 高斯平滑、RGB 逐通道光照归一化、锐化系数 0.70 和 Gamma LUT（黑点 0.16、白点 0.91、Gamma 1.65）。Lab 可调整背景、锐化和色调参数。OpenCV 初始化失败会终止处理并显示原因。
+
+「仅执行预处理」使用与完整处理相同的模型输入生成流程和 1200 万推理像素上限，无需导入模型。它可保存推理尺寸 PNG 和实验 ZIP。结果页根据实际执行的阶段提供同步缩放、平移和全屏比较。只更改影响实际模型输入的设置才会自动清除仅预处理结果。完整处理的合成参数仍可复用既有推理结果。
+
+完整处理 ZIP 中，`original.png` 是彩笔预擦除前的推理网格，`model_input.png` 是最终模型输入，`base_original.png`（放大或增强模式）是基础尺寸原图。开启保色增强会追加基础尺寸的 `base_preprocessed.png`，包括 1×；开启彩笔预擦除会提供推理尺寸的 `color_result.png` 和 `color_mask.png`。仅预处理 ZIP 保留 `original.png`（基础图）和 `preprocessed.png`（最终模型输入），通过 metadata 标识阶段文件，放大时补充 `inference_original.png`。两种 ZIP 都记录执行顺序、实际参数、网格、耗时及阶段文件。实际增强图以临时 PNG 保留，可在重新合成后导出，编码耗时独立于算法测量。
+
+真实扫描件上的印刷颜色、红蓝笔迹、运行速度、峰值内存和连续运行仍需真机验收。
+
 ## P0
 - Windows Actions 从固定 PC Lab 提交 9ac9ba678699fa12810faa092a20c0b9a1369ae8 获取原始代码和模型，验证 Paddle FP32 与 ONNX FP32 的修复图、分数、Mask、整页融合输出。
 - Android arm64 CPU 实验 APK，Android 13+。导入独立 ONNX 文件、选择图片，使用高斯自适应二值化（窗口101、偏移10）、512分块、64 halo、edge 填充、加权融合、完整输出。可选 256/512 分块和原始/2400/1600 长边。暂不提供 GPU/NPU 或 INT8，不能将 CPU 结果当作 GPU/NPU 实测。

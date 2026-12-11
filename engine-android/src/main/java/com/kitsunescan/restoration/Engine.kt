@@ -4,10 +4,6 @@ import ai.onnxruntime.*
 import android.graphics.Bitmap
 import android.os.Debug
 import android.os.SystemClock
-import org.opencv.android.OpenCVLoader
-import org.opencv.android.Utils
-import org.opencv.core.Mat
-import org.opencv.imgproc.Imgproc
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -33,7 +29,8 @@ internal data class RawEngineRun(
     val qualityArtifacts: QualityArtifacts? = null,
     val modelRunCount: Int = tileCount,
     val colorMask: Bitmap? = null,
-    val colorResult: Bitmap? = null
+    val colorResult: Bitmap? = null,
+    val colorMs: Long? = null
 )
 
 @OptIn(ExperimentalRestorationApi::class)
@@ -92,73 +89,22 @@ internal object Engine {
             sampleNanos += SystemClock.elapsedRealtimeNanos() - sampleStart
             sampleCount++
         }
-        check()
-        require(OpenCVLoader.initLocal()) { "OpenCV 初始化失败" }
-        val rgba = Mat()
-        val gray = Mat()
-        val binary = Mat()
-        val input = ByteArray(n)
-        // RGB is retained only for the non-binary experiment. The byte grid carries luma for ink evidence.
-        val rgbInput = if (quality.binarizationEnabled) null else IntArray(n)
-        val pre = if (diagnostics) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) else null
-        val previewRgba = Mat()
-        var colorResult: ColorPreerase.Result? = null
-        val prepStart = SystemClock.elapsedRealtime()
-        try {
-            Utils.bitmapToMat(source, rgba)
-            colorResult = ColorPreerase.apply(rgba, quality.color, diagnostics, cancelled, ::sample)
-            if (rgbInput == null) {
-                Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-                Imgproc.adaptiveThreshold(
-                    gray,
-                    binary,
-                    THRESHOLD_WHITE.toDouble(),
-                    Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
-                    Imgproc.THRESH_BINARY,
-                    window,
-                    offset.toDouble()
-                )
-                binary.get(0, 0, input)
-                if (pre != null) {
-                    Imgproc.cvtColor(binary, previewRgba, Imgproc.COLOR_GRAY2RGBA)
-                    Utils.matToBitmap(previewRgba, pre)
-                }
-            } else {
-                val row = ByteArray(w * 4)
-                for (y in 0 until h) {
-                    check()
-                    check(rgba.get(y, 0, row) == row.size)
-                    for (x in 0 until w) {
-                        val k = x * 4
-                        val i = y * w + x
-                        val pixel = (0xff shl 24) or ((row[k].toInt() and 255) shl 16) or
-                            ((row[k + 1].toInt() and 255) shl 8) or (row[k + 2].toInt() and 255)
-                        rgbInput[i] = pixel
-                        input[i] = QualityAlgorithms.luma(pixel).toByte()
-                    }
-                    pre?.setPixels(rgbInput, y * w, w, 0, y, w, 1)
-                }
-            }
-        } catch (t: Throwable) {
-            pre?.recycle()
-            colorResult?.mask?.recycle()
-            colorResult?.repaired?.recycle()
-            throw t
-        } finally {
-            rgba.release()
-            gray.release()
-            binary.release()
-            previewRgba.release()
-        }
+        val prepared = prepareModelInput(source, quality.binarizationEnabled, quality.color, window, offset,
+            diagnostics, captureTensorInput = true, cancelled = cancelled, sample = ::sample)
+        val input = checkNotNull(prepared.luma)
+        val rgbInput = prepared.rgb
+        val pre = prepared.bitmap
+        val colorResult = prepared.color
+        val referenceStart = SystemClock.elapsedRealtime()
         val reference = try {
             if (quality.binarizationEnabled) BinaryReference.fromThreshold(input, w, h, referenceWidth, referenceHeight, cancelled) else null
         } catch (failure: Throwable) {
             pre?.recycle()
-            colorResult?.mask?.recycle()
-            colorResult?.repaired?.recycle()
+            colorResult.mask?.recycle()
+            colorResult.repaired?.recycle()
             throw failure
         }
-        val prepMs = SystemClock.elapsedRealtime() - prepStart
+        val prepMs = prepared.elapsedMs + (SystemClock.elapsedRealtime() - referenceStart)
         var loadMs = 0L
         var inferMs = 0L
         var sessionHit = false
@@ -346,8 +292,8 @@ internal object Engine {
             check()
         } catch (t: Throwable) {
             pre?.recycle()
-            colorResult?.mask?.recycle()
-            colorResult?.repaired?.recycle()
+            colorResult.mask?.recycle()
+            colorResult.repaired?.recycle()
             throw t
         } finally {
             if (sessionCache == null) cache.close()
@@ -356,8 +302,8 @@ internal object Engine {
             Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
         } catch (t: Throwable) {
             pre?.recycle()
-            colorResult?.mask?.recycle()
-            colorResult?.repaired?.recycle()
+            colorResult.mask?.recycle()
+            colorResult.repaired?.recycle()
             throw t
         }
         val score = try {
@@ -365,8 +311,8 @@ internal object Engine {
         } catch (t: Throwable) {
             result.recycle()
             pre?.recycle()
-            colorResult?.mask?.recycle()
-            colorResult?.repaired?.recycle()
+            colorResult.mask?.recycle()
+            colorResult.repaired?.recycle()
             throw t
         }
         sample()
@@ -404,8 +350,9 @@ internal object Engine {
             whiteBackground = if (quality.binarizationEnabled) THRESHOLD_WHITE else null,
             qualityArtifacts = floatScores?.let { QualityArtifacts(input, pixels, it, w, h, rgbInput) },
             modelRunCount = done * if (mirrored) 2 else 1,
-            colorMask = colorResult?.mask,
-            colorResult = colorResult?.repaired
+            colorMask = colorResult.mask,
+            colorResult = colorResult.repaired,
+            colorMs = prepared.colorMs
         )
     }
 }

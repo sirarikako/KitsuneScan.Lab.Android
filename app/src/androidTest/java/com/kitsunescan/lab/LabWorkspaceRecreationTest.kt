@@ -69,6 +69,7 @@ class LabWorkspaceRecreationTest {
         val source = File.createTempFile("workspace-fixture-", ".png", context.cacheDir)
         val png = File.createTempFile("workspace-result-", ".png", context.cacheDir)
         val zip = File.createTempFile("workspace-result-", ".zip", context.cacheDir)
+        val previewZip = File.createTempFile("workspace-preprocess-", ".zip", context.cacheDir)
         try {
             inst.context.assets.open("generated/strnet2-256.onnx").use { input ->
                 model.outputStream().use { input.copyTo(it) }
@@ -83,7 +84,61 @@ class LabWorkspaceRecreationTest {
                     scenario.onActivity { a ->
                         val vm = a.lab
                         vm.resetOptions()
-                        vm.updateConfig { it.copy(importTile = 256, backendIndex = vm.backends.indexOf(Backend.CPU), threads = 2) }
+                        vm.selectImage(Uri.fromFile(source))
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        vm.updateConfig { it.copy(preprocessing = LabPreprocessing.COLOR_ENHANCEMENT,
+                            scaleIndex = 1, interpolationIndex = 1, colorEnabled = true, colorDilation = 1) }
+                        assertTrue(vm.canPreprocess)
+                        assertFalse(vm.canRun)
+                        vm.preprocess()
+                        vm.cancel()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        assertEquals("预处理已取消", vm.status)
+                        assertFalse(vm.hasResult)
+                        vm.preprocess()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        assertTrue(vm.status, vm.preprocessingOnly && vm.hasResult && vm.canSave && vm.canExport)
+                        assertFalse(vm.hasCache)
+                        assertEquals(LabComparison.ORIGINAL_PREPROCESSED.ordinal, vm.compareIndex)
+                        assertTrue(vm.pair.first != null && vm.pair.second != null)
+                        assertEquals(setOf(LabComparison.ORIGINAL_PREPROCESSED, LabComparison.BASE_ENHANCED,
+                            LabComparison.ORIGINAL_COLOR, LabComparison.COLOR_MASK), vm.availableComparisons.toSet())
+                        val oldPair = vm.pair
+                        vm.updateConfig { it.copy(halo = 32, threads = 2, mirror = true) }
+                        assertTrue(vm.preprocessingOnly)
+                        assertSame(oldPair.second, vm.pair.second)
+                        vm.saveZip(Uri.fromFile(previewZip))
+                    }
+                    awaitIdle(scenario)
+                    ZipFile(previewZip).use { archive ->
+                        assertTrue(archive.getEntry("original.png") != null)
+                        assertTrue(archive.getEntry("preprocessed.png") != null)
+                        assertTrue(archive.getEntry("model_input.png") == null)
+                        assertTrue(archive.getEntry("ai_raw.png") == null)
+                        val metadata = archive.metadata()
+                        assertEquals("COLOR_ENHANCEMENT", metadata.getString("preprocessing_mode"))
+                        assertEquals(320, metadata.getJSONObject("color_enhancement").getInt("background_edge"))
+                        assertEquals("preprocessed.png", metadata.getString("model_input_file"))
+                        assertTrue(metadata.getBoolean("color_preerase"))
+                    }
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        vm.updateConfig { it.copy(colorDilation = 2) }
+                        assertFalse(vm.hasResult)
+                        vm.updateConfig { it.copy(preprocessing = LabPreprocessing.GAUSSIAN_BINARY) }
+                        assertTrue(vm.config.colorEnabled)
+                        assertEquals(2, vm.config.colorDilation)
+                        vm.updateConfig { it.copy(importTile = 256, scaleIndex = 0, colorEnabled = false,
+                            backendIndex = vm.backends.indexOf(Backend.CPU), threads = 2, mirror = false, halo = 64) }
                         vm.importModel(Uri.fromFile(model), null)
                     }
                     awaitIdle(scenario)
@@ -267,6 +322,61 @@ class LabWorkspaceRecreationTest {
                         assertEquals(2, a.lab.page)
                         assertFalse(a.lab.hasCache)
                         assertTrue(a.lab.editable)
+                        a.lab.updateConfig { it.copy(preprocessing = LabPreprocessing.COLOR_ENHANCEMENT,
+                            scaleIndex = 1, interpolationIndex = 1, colorEnabled = true, colorDilation = 1) }
+                        a.lab.start(repeat = 2)
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        val vm = a.lab
+                        assertTrue(vm.status, vm.hasCache && vm.canExport)
+                        assertEquals(2, vm.benchmarkRounds.size)
+                        vm.selectComparison(LabComparison.BASE_ENHANCED.ordinal)
+                        assertEquals(431 to 417, vm.comparisonGrid)
+                        assertTrue(vm.pair.first != null && vm.pair.second != null)
+                        vm.selectComparison(LabComparison.ORIGINAL_PREPROCESSED.ordinal)
+                        assertEquals(647 to 626, vm.comparisonGrid)
+                        vm.changeThreshold(9)
+                        vm.finishThreshold()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        assertTrue(a.lab.lastReport, a.lab.lastReport.contains("无模型执行"))
+                        a.lab.saveZip(Uri.fromFile(zip))
+                    }
+                    awaitIdle(scenario)
+                    ZipFile(zip).use { full ->
+                        ZipFile(previewZip).use { preview ->
+                            val fullMetadata = full.metadata()
+                            val previewMetadata = preview.metadata()
+                            val expectedStages = listOf("color_enhancement", "inference_scale", "color_preerase", "model_input")
+                            assertEquals(org.json.JSONArray(expectedStages).toString(), fullMetadata.getJSONArray("preprocessing_stages").toString())
+                            for (key in listOf("preprocessing_mode", "preprocessing_stages", "color_enhancement", "color_preerase",
+                                "color_detection", "color_mask_dilation", "inference_scale", "interpolation", "inference_width", "inference_height")) {
+                                assertEquals(key, fullMetadata.get(key).toString(), previewMetadata.get(key).toString())
+                            }
+                            assertTrue(fullMetadata.getBoolean("color_preerase"))
+                            assertTrue(fullMetadata.getLong("color_preerase_ms") >= 0)
+                            assertEquals(2, fullMetadata.getInt("exported_round"))
+                            assertFalse(fullMetadata.getBoolean("binarization_enabled"))
+                            assertEquals("color_enhanced_rgb_uint8_normalized_float01", fullMetadata.getString("model_input_semantics"))
+                            assertZipPixels(full, "base_original.png", preview, "original.png", 431, 417)
+                            assertZipPixels(full, "base_preprocessed.png", preview, "base_preprocessed.png", 431, 417)
+                            assertZipPixels(full, "model_input.png", preview, "preprocessed.png", 647, 626)
+                            assertZipPixels(full, "original.png", preview, "inference_original.png", 647, 626)
+                            assertZipPixels(full, "color_result.png", preview, "color_result.png", 647, 626)
+                            assertZipPixels(full, "color_mask.png", preview, "color_mask.png", 647, 626)
+                        }
+                    }
+                    scenario.onActivity { a ->
+                        a.lab.changeThreshold(8)
+                        a.lab.finishThreshold()
+                    }
+                    awaitIdle(scenario)
+                    scenario.onActivity { a ->
+                        a.lab.clearResult()
+                        assertFalse(a.lab.canExport)
+                        assertFalse(context.cacheDir.listFiles().orEmpty().any { it.name.startsWith("lab-stage-") })
                     }
                 } finally {
                     scenario.onActivity { it.lab.cancel() }
@@ -285,7 +395,7 @@ class LabWorkspaceRecreationTest {
                 }
             }
         } finally {
-            listOf(model, source, png, zip).forEach { it.delete() }
+            listOf(model, source, png, zip, previewZip).forEach { it.delete() }
             modelDir.listFiles().orEmpty().forEach { it.delete() }
             prefs.edit().remove("modelHash").remove("modelTile").putString("labConfigV1", previousConfig)
                 .putInt("labMode", previousMode).putInt("labThreshold", previousThreshold).putInt("labCompare", previousComparison)
@@ -319,6 +429,20 @@ class LabWorkspaceRecreationTest {
             bitmap.recycle()
             file.delete()
         }
+    }
+
+    private fun ZipFile.metadata() = org.json.JSONObject(
+        getInputStream(getEntry("metadata.json")).bufferedReader().use { it.readText() }
+    )
+
+    private fun assertZipPixels(full: ZipFile, fullName: String, preview: ZipFile, previewName: String,
+                                width: Int, height: Int) {
+        val a = full.getInputStream(full.getEntry(fullName)).use { checkNotNull(BitmapFactory.decodeStream(it)) }
+        val b = preview.getInputStream(preview.getEntry(previewName)).use { checkNotNull(BitmapFactory.decodeStream(it)) }
+        try {
+            assertEquals(fullName, width to height, a.width to a.height)
+            assertTrue(fullName, a.sameAs(b))
+        } finally { a.recycle(); b.recycle() }
     }
 
     private fun awaitIdle(scenario: ActivityScenario<MainActivity>) {
