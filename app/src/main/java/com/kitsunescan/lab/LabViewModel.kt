@@ -332,7 +332,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     fun updateConfig(change: (LabConfig) -> LabConfig) {
         if (editable) {
             val updated = change(config)
-            if (preprocessingOnly && config.preprocessingKey() != updated.preprocessingKey()) {
+            val recommendation = imageAnalysis?.recommended
+            if (preprocessingOnly && config.preprocessingKey(recommendation) != updated.preprocessingKey(recommendation)) {
                 clearRunArtifacts()
                 controls(false)
                 status = "参数已修改，请重新执行预处理"
@@ -353,7 +354,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
     fun resetOptions() {
         if (!editable) return
         val defaults = LabConfig(importTile = loadedModelTile ?: 512)
-        if (preprocessingOnly && config.preprocessingKey() != defaults.preprocessingKey()) {
+        val recommendation = imageAnalysis?.recommended
+        if (preprocessingOnly && config.preprocessingKey(recommendation) != defaults.preprocessingKey(recommendation)) {
             clearRunArtifacts()
             lastReport = ""
         }

@@ -76,6 +76,10 @@ class LabAutomaticPreprocessingTest {
 
                 scenario.onActivity { a ->
                     val vm = a.lab
+                    val priorPreview = vm.pair.second
+                    vm.updateConfig { it.copy(enhancement = it.enhancement.copy(gamma = 1.9)) }
+                    assertTrue(vm.preprocessingOnly)
+                    assertSame(priorPreview, vm.pair.second)
                     vm.updateConfig { it.copy(preprocessing = LabPreprocessing.GAUSSIAN_BINARY) }
                     assertEquals(ImageState.WHITE_BACKGROUND, vm.imageAnalysis?.state)
                     vm.preprocess()

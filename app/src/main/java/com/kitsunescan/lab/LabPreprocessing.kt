@@ -21,8 +21,10 @@ internal enum class LabPreprocessing(val label: String) {
     COLOR_ENHANCEMENT("保色白底增强（OpenCV）")
 }
 
-internal fun LabConfig.preprocessingKey(): LabConfig {
+internal fun LabConfig.preprocessingKey(autoRecommendation: LabPreprocessing? = null): LabConfig {
     val defaults = LabConfig()
+    val usesEnhancement = preprocessing == LabPreprocessing.COLOR_ENHANCEMENT ||
+        (preprocessing == LabPreprocessing.AUTO && autoRecommendation != LabPreprocessing.NONE)
     return defaults.copy(
         preprocessing = preprocessing,
         maxEdge = maxEdge,
@@ -32,7 +34,7 @@ internal fun LabConfig.preprocessingKey(): LabConfig {
         offset = if (binarizationEnabled) offset else defaults.offset,
         scaleWindow = binarizationEnabled && scaleWindow,
         enhancement = when {
-            preprocessing != LabPreprocessing.COLOR_ENHANCEMENT && preprocessing != LabPreprocessing.AUTO -> defaults.enhancement
+            !usesEnhancement -> defaults.enhancement
             enhancement.sharpen && enhancement.amount > 0.0 -> enhancement
             else -> enhancement.copy(minimumSigma = defaults.enhancement.minimumSigma,
                 sigmaDivisor = defaults.enhancement.sigmaDivisor,
@@ -72,7 +74,7 @@ internal fun JSONObject.recordPreprocessing(
         if (decision.binarize) add("gaussian_adaptive_threshold")
         add("model_input")
     }))
-    put("binarization_enabled", config.binarizationEnabled)
+    put("binarization_enabled", decision.binarize)
     put("window", if (decision.binarize) effectiveWindow else JSONObject.NULL)
     put("offset", if (decision.binarize) profile.offset else JSONObject.NULL)
     put("base_window", if (decision.binarize) profile.window else JSONObject.NULL)
