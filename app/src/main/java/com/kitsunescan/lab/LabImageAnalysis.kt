@@ -34,7 +34,7 @@ internal data class PreprocessingDecision(
     val analysis: ImageStateAnalysis,
     val color: ColorPreeraseOptions
 ) {
-    val effective = if (requested == LabPreprocessing.AUTO) analysis.recommended else requested
+    val effective = analysis.resolve(requested)
     val enhance get() = effective == LabPreprocessing.COLOR_ENHANCEMENT
     val binarize get() = effective == LabPreprocessing.GAUSSIAN_BINARY
     val summary get() = "预处理：选择 ${requested.label} · ${analysis.state.label} · " +

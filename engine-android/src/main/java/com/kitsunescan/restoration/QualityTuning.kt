@@ -15,11 +15,12 @@ enum class AiMaskExpansionTarget { REPLACEMENT_ONLY, HARD_ERASE_ONLY, BOTH }
 
 enum class MirrorEnhancement { NONE, HORIZONTAL_FLIP }
 
-/** Production options; color preprocessing and diagnostic knobs are intentionally excluded. */
+/** An explicit preprocessing request supersedes the legacy binary flag. */
 data class RestorationOptions(
     val mirror: MirrorEnhancement = MirrorEnhancement.NONE,
     val composition: QualityComposition = QualityComposition(),
-    val binarizationEnabled: Boolean = true
+    val binarizationEnabled: Boolean = true,
+    val preprocessing: PreprocessingOptions? = null
 )
 
 /** Inference-affecting options, independent of runtime and composition policy. */

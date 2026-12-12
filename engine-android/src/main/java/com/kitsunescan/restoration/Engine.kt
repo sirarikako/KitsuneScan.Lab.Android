@@ -30,7 +30,9 @@ internal data class RawEngineRun(
     val modelRunCount: Int = tileCount,
     val colorMask: Bitmap? = null,
     val colorResult: Bitmap? = null,
-    val colorMs: Long? = null
+    val colorMs: Long? = null,
+    val repairedInput: IntArray? = null,
+    val inkPixels: Int = 0
 )
 
 @OptIn(ExperimentalRestorationApi::class)
@@ -352,7 +354,9 @@ internal object Engine {
             modelRunCount = done * if (mirrored) 2 else 1,
             colorMask = colorResult.mask,
             colorResult = colorResult.repaired,
-            colorMs = prepared.colorMs
+            colorMs = prepared.colorMs,
+            repairedInput = rgbInput?.takeIf { colorResult.pixels > 0 },
+            inkPixels = colorResult.pixels
         )
     }
 }

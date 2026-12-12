@@ -34,6 +34,49 @@ class RestorationContractTest {
         inst.context.assets.open("generated/$name").use { requireNotNull(BitmapFactory.decodeStream(it)) }
 
     @Test
+    fun formalPreprocessingDecidesPerPageAndReturnsOnlyEffectiveReferences() {
+        val model = copyAssetModel("strnet2-256.onnx", "paper-mode.onnx")
+        val source = Bitmap.createBitmap(65, 67, Bitmap.Config.ARGB_8888)
+        try {
+            AndroidRestorationEngine().use { engine ->
+                fun run(options: PreprocessingOptions, actual: PaperMode, rgb: Boolean) {
+                    val output = engine.restore(model, source, ProcessingProfile(scale = 1.5), RuntimeConfig(threads = 2),
+                        RestorationOptions(binarizationEnabled = actual != PaperMode.GAUSSIAN_BINARY, preprocessing = options))
+                    try {
+                        val report = checkNotNull(output.effectiveConfig.preprocessing)
+                        assertEquals(options, report.requested)
+                        assertEquals(actual, report.actual)
+                        assertEquals(actual == PaperMode.GAUSSIAN_BINARY, output.binaryReference != null)
+                        assertEquals(rgb, output.rgbReference != null)
+                        output.rgbReference?.let {
+                            assertEquals(65, it.width)
+                            assertEquals(67, it.height)
+                            assertNotSame(source, it)
+                        }
+                    } finally {
+                        output.bitmap.recycle()
+                        output.rgbReference?.recycle()
+                    }
+                }
+                val auto = PreprocessingOptions()
+                source.eraseColor(android.graphics.Color.WHITE)
+                run(auto, PaperMode.NONE, false)
+                run(auto.copy(mode = PaperMode.COLOR_ENHANCEMENT), PaperMode.COLOR_ENHANCEMENT, true)
+                source.eraseColor(android.graphics.Color.LTGRAY)
+                run(auto, PaperMode.COLOR_ENHANCEMENT, true)
+                val ink = auto.copy(mode = PaperMode.NONE, ink = ColorPreeraseOptions(enabled = true))
+                run(ink, PaperMode.NONE, false)
+                for (y in 20..40) for (x in 30..33) source.setPixel(x, y, android.graphics.Color.RED)
+                run(ink, PaperMode.NONE, true)
+                run(ink.copy(mode = PaperMode.GAUSSIAN_BINARY), PaperMode.GAUSSIAN_BINARY, false)
+                assertEquals(android.graphics.Color.RED, source.getPixel(32, 32))
+            }
+        } finally {
+            source.recycle()
+        }
+    }
+
+    @Test
     fun optionalBinarizationPreservesRgbModelInputAndRecompositionBase() {
         val source = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
         val color = android.graphics.Color.rgb(110, 155, 210)
