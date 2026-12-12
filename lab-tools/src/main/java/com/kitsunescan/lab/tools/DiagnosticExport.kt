@@ -1,6 +1,7 @@
 package com.kitsunescan.lab.tools
 
 import android.graphics.Bitmap
+import com.kitsunescan.restoration.BorderImage
 import com.kitsunescan.restoration.ExperimentalRestorationApi
 import com.kitsunescan.restoration.RestorationDiagnostics
 import com.kitsunescan.restoration.RestorationOutput
@@ -25,7 +26,8 @@ class DiagnosticExport(
     private val retained: RecomposableRestoration? = null,
     private val composition: QualityComposition = retained?.initialComposition ?: diagnostics.initialComposition,
     private val recompositionMs: Long? = null,
-    private val basePreprocessed: DiagnosticPng? = null
+    private val basePreprocessed: DiagnosticPng? = null,
+    private val borderImages: Map<BorderImage, DiagnosticPng> = emptyMap()
 ) {
     private val metadata = JSONObject(parameters.toString()).apply {
         val cfg = output.effectiveConfig
@@ -66,6 +68,7 @@ class DiagnosticExport(
         put(
             "original_semantics",
             when {
+                BorderImage.AFTER in borderImages -> "base_after_edge_processing_at_inference_resolution"
                 enhanced -> "color_enhanced_at_inference_resolution"
                 baseOriginal != null -> "resampled_color_at_inference_resolution"
                 else -> "decoded_oriented_white_composited_at_processing_resolution"
@@ -85,6 +88,7 @@ class DiagnosticExport(
             if (diagnostics.colorResult != null) put("color_result.png", "inference_after_color_preerase")
             if (diagnostics.colorMask != null) put("color_mask.png", "color_preerase_mask_in_inference_grid")
             put("model_input.png", "final_model_input_in_inference_grid")
+            borderImages.keys.forEach { put(it.fileName, it.meaning) }
         })
         val binarized = diagnostics.inferenceOptions.binarizationEnabled
         put("binarization_enabled", binarized)
@@ -211,6 +215,7 @@ class DiagnosticExport(
                 }
             }
             basePreprocessed?.let { png -> entry("base_preprocessed.png") { png.writeTo(zip) } }
+            borderImages.forEach { (kind, png) -> entry(kind.fileName) { png.writeTo(zip) } }
             retained?.let { cache ->
                 val names = linkedMapOf(
                     QualityImage.THRESHOLD_MASK to "ai_threshold_mask.png",

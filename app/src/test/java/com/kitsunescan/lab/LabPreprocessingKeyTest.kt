@@ -47,4 +47,18 @@ class LabPreprocessingKeyTest {
         assertNotEquals(auto.preprocessingKey(LabPreprocessing.COLOR_ENHANCEMENT),
             edited.preprocessingKey(LabPreprocessing.COLOR_ENHANCEMENT))
     }
+
+    @Test
+    fun edgeParametersOnlyInvalidateWhenTheirStageUsesThem() {
+        val config = LabConfig()
+        assertNotEquals(config.preprocessingKey(), config.copy(border = config.border.copy(searchPercent = 3.0)).preprocessingKey())
+        val shadowOnly = config.copy(border = config.border.copy(removeBorder = false))
+        assertEquals(shadowOnly.preprocessingKey(),
+            shadowOnly.copy(border = shadowOnly.border.copy(darkThreshold = 165, protectStrokes = false)).preprocessingKey())
+        assertNotEquals(shadowOnly.preprocessingKey(),
+            shadowOnly.copy(border = shadowOnly.border.copy(protectColor = false)).preprocessingKey())
+        val disabled = shadowOnly.copy(border = shadowOnly.border.copy(compensateShadow = false))
+        assertEquals(disabled.preprocessingKey(),
+            disabled.copy(border = disabled.border.copy(searchPercent = 5.0, protectColor = false)).preprocessingKey())
+    }
 }
