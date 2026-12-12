@@ -1,6 +1,7 @@
 package com.kitsunescan.lab.tools
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import com.kitsunescan.restoration.BorderImage
 import com.kitsunescan.restoration.ExperimentalRestorationApi
 import com.kitsunescan.restoration.RestorationDiagnostics
@@ -27,7 +28,7 @@ class DiagnosticExport(
     private val composition: QualityComposition = retained?.initialComposition ?: diagnostics.initialComposition,
     private val recompositionMs: Long? = null,
     private val basePreprocessed: DiagnosticPng? = null,
-    private val borderImages: Map<BorderImage, DiagnosticPng> = emptyMap()
+    private val borderImages: Map<BorderImage, DiagnosticImage> = emptyMap()
 ) {
     private val metadata = JSONObject(parameters.toString()).apply {
         val cfg = output.effectiveConfig
@@ -215,7 +216,11 @@ class DiagnosticExport(
                 }
             }
             basePreprocessed?.let { png -> entry("base_preprocessed.png") { png.writeTo(zip) } }
-            borderImages.forEach { (kind, png) -> entry(kind.fileName) { png.writeTo(zip) } }
+            if (borderImages.isNotEmpty()) {
+                val started = SystemClock.elapsedRealtime()
+                borderImages.forEach { (kind, png) -> entry(kind.fileName) { png.writeTo(zip) } }
+                exportMetadata.optJSONObject("border_cleanup")?.put("export_images_ms", SystemClock.elapsedRealtime() - started)
+            }
             retained?.let { cache ->
                 val names = linkedMapOf(
                     QualityImage.THRESHOLD_MASK to "ai_threshold_mask.png",

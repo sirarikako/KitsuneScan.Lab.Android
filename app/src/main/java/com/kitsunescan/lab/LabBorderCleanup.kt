@@ -4,12 +4,16 @@ package com.kitsunescan.lab
 
 import android.graphics.Bitmap
 import com.kitsunescan.lab.tools.DiagnosticPng
+import com.kitsunescan.lab.tools.DiagnosticImage
+import com.kitsunescan.restoration.BorderDiagnosticRaster
+import com.kitsunescan.restoration.BorderPaperReport
+import com.kitsunescan.restoration.BorderProfileOptions
 import com.kitsunescan.restoration.BorderCleanupOptions
 import com.kitsunescan.restoration.BorderCleanupReport
 import com.kitsunescan.restoration.BorderCleanupResult
 import com.kitsunescan.restoration.BorderCleanupStrength
 import com.kitsunescan.restoration.BorderImage
-import com.kitsunescan.restoration.cleanDocumentEdges
+import com.kitsunescan.restoration.cleanDocumentEdgesWithRasters
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -22,7 +26,8 @@ internal fun BorderCleanupOptions.activeKey(): BorderCleanupOptions {
         protectColor = if (enabled) protectColor else defaults.protectColor,
         strength = if (removeBorder) strength else defaults.strength,
         darkThreshold = if (removeBorder) darkThreshold else defaults.darkThreshold,
-        protectStrokes = if (removeBorder) protectStrokes else defaults.protectStrokes
+        protectStrokes = if (removeBorder) protectStrokes else defaults.protectStrokes,
+        profile = if (removeBorder && profile.enabled) profile else defaults.profile.copy(enabled = false)
     )
 }
 
@@ -35,6 +40,10 @@ internal fun BorderCleanupOptions.toJson() = JSONObject()
     .put("transition_pixels_at_1000_short_edge", transitionPixels)
     .put("protect_strokes", protectStrokes)
     .put("protect_color", protectColor)
+    .put("profile", JSONObject().put("enabled", profile.enabled).put("adaptive_luma", profile.adaptiveLuma)
+        .put("max_gap", profile.maxGap).put("max_inset", profile.maxInset)
+        .put("smoothing_radius", profile.smoothingRadius)
+        .put("minimum_confidence", profile.minimumConfidence ?: JSONObject.NULL))
 
 internal fun JSONObject.readBorderCleanup(): BorderCleanupOptions {
     val defaults = BorderCleanupOptions()
@@ -47,14 +56,40 @@ internal fun JSONObject.readBorderCleanup(): BorderCleanupOptions {
         transitionPixels = optInt("transition_pixels_at_1000_short_edge", defaults.transitionPixels)
             .takeIf { it in 1..10 } ?: defaults.transitionPixels,
         protectStrokes = optBoolean("protect_strokes", defaults.protectStrokes),
-        protectColor = optBoolean("protect_color", defaults.protectColor)
+        protectColor = optBoolean("protect_color", defaults.protectColor),
+        profile = optJSONObject("profile")?.readProfile(defaults.profile) ?: defaults.profile
     )
 }
+
+private fun JSONObject.readProfile(defaults: BorderProfileOptions) = BorderProfileOptions(
+    enabled = optBoolean("enabled", defaults.enabled),
+    adaptiveLuma = optBoolean("adaptive_luma", defaults.adaptiveLuma),
+    maxGap = optInt("max_gap", defaults.maxGap).takeIf { it in 0..16 } ?: defaults.maxGap,
+    maxInset = optInt("max_inset", defaults.maxInset).takeIf { it in 0..8 } ?: defaults.maxInset,
+    smoothingRadius = optInt("smoothing_radius", defaults.smoothingRadius).takeIf { it in 1..12 } ?: defaults.smoothingRadius,
+    minimumConfidence = optInt("minimum_confidence", -1).takeIf { it in 55..95 }
+)
+
+private fun BorderPaperReport.toJson() = JSONObject()
+    .put("luma", luma ?: JSONObject.NULL).put("chroma", chroma ?: JSONObject.NULL)
+    .put("coverage", coverage).put("neutral_coverage", neutralCoverage)
+    .put("confidence", confidence).put("reason", reason ?: JSONObject.NULL)
 
 internal fun BorderCleanupOptions.runJson(report: BorderCleanupReport?, width: Int, height: Int): JSONObject =
     toJson().apply {
         val area = width.toDouble() * height
-        put("algorithm_version", 1)
+        put("algorithm_version", 2)
+        put("original_paper", report?.originalPaper?.toJson() ?: JSONObject.NULL)
+        put("enhanced_paper", report?.enhancedPaper?.toJson() ?: JSONObject.NULL)
+        put("paired_paper_coverage", report?.pairedPaperCoverage ?: JSONObject.NULL)
+        put("border_paper_source", report?.borderPaperSource ?: JSONObject.NULL)
+        put("connected_candidate_pixels", report?.connectedCandidates ?: 0)
+        put("profile_candidate_pixels", report?.profileCandidates ?: 0)
+        put("connected_removed_pixels", report?.connectedRemoved ?: 0)
+        put("profile_removed_pixels", report?.profileRemoved ?: 0)
+        put("rejected_pixels", report?.rejected ?: 0)
+        put("paper_analysis_ms", report?.paperAnalysisMs ?: JSONObject.NULL)
+        put("edge_analysis_ms", report?.edgeAnalysisMs ?: JSONObject.NULL)
         put("coordinate_grid", "base")
         put("effective_parameters", if (!enabled) JSONObject.NULL else JSONObject()
             .put("horizontal_search_depth", searchDepth(height).coerceAtMost(minOf(width, height) / 3))
@@ -65,7 +100,15 @@ internal fun BorderCleanupOptions.runJson(report: BorderCleanupReport?, width: I
             .put("minimum_contact_fraction", if (removeBorder) strength.minimumContactFraction else JSONObject.NULL)
             .put("minimum_width_at_1000", if (removeBorder) strength.minimumWidthAt1000 else JSONObject.NULL)
             .put("minimum_width_pixels", if (removeBorder) minimumBorderWidth(minOf(width, height)) else JSONObject.NULL)
-            .put("minimum_paper_gap", if (removeBorder) strength.minimumPaperGap else JSONObject.NULL))
+            .put("minimum_paper_gap", if (removeBorder) strength.minimumPaperGap else JSONObject.NULL)
+            .put("profile", if (removeBorder && profile.enabled && report?.borderPaperSource != null) {
+                val policy = profile.effective(strength)
+                JSONObject().put("confidence", policy.confidence).put("length_fraction", policy.lengthFraction)
+                    .put("minimum_paper_gap", policy.paperGap)
+                    .put("dark_cutoff", report.profileDarkThreshold ?: JSONObject.NULL)
+                    .put("adaptive_luma", profile.adaptiveLuma).put("max_gap", profile.maxGap)
+                    .put("max_inset", profile.maxInset).put("smoothing_radius", profile.smoothingRadius)
+            } else JSONObject.NULL))
         put("paper_luma", report?.paperLuma ?: JSONObject.NULL)
         put("candidate_pixels", report?.candidates ?: 0)
         put("candidate_fraction", (report?.candidates ?: 0) / area)
@@ -85,6 +128,14 @@ internal fun BorderCleanupOptions.runJson(report: BorderCleanupReport?, width: I
             JSONObject().put("side", side.side).put("search_depth", side.searchDepth)
                 .put("candidate_contact", side.candidateContact).put("accepted_contact", side.acceptedContact)
                 .put("maximum_accepted_depth", side.maximumAcceptedDepth).put("shadow_windows", side.shadowWindows)
+                .put("profile_length", side.profileLength).put("accepted_profile_length", side.acceptedProfileLength)
+                .put("minimum_profile_width", side.minimumProfileWidth ?: JSONObject.NULL)
+                .put("maximum_profile_width", side.maximumProfileWidth ?: JSONObject.NULL)
+                .put("mean_profile_width", side.meanProfileWidth ?: JSONObject.NULL)
+                .put("mean_original_profile_luma", side.meanOriginalProfileLuma ?: JSONObject.NULL)
+                .put("mean_current_profile_luma", side.meanCurrentProfileLuma ?: JSONObject.NULL)
+                .put("profile_rejected_rays", JSONObject(side.profileRejections))
+                .put("connected_rejected_rays", JSONObject(side.connectedRejections))
         }))
     }
 
@@ -93,19 +144,36 @@ internal val BorderCleanupReport.summary get() =
 
 /** Close files at the end of the run snapshot. Once published, display copies are GC-owned. */
 internal class BorderDiagnostics : AutoCloseable {
-    val files = linkedMapOf<BorderImage, DiagnosticPng>()
+    val files = linkedMapOf<BorderImage, DiagnosticImage>()
+    private val ownedPngs = mutableListOf<DiagnosticPng>()
     val previews = linkedMapOf<BorderImage, Bitmap>()
 
     fun run(
         source: Bitmap, enhanced: Bitmap, options: BorderCleanupOptions, cacheDir: File,
-        capture: Boolean, cancelled: () -> Boolean, progress: (String) -> Unit, preview: (Bitmap) -> Bitmap
+        capture: Boolean, cancelled: () -> Boolean, progress: (String) -> Unit, preview: (Bitmap) -> Bitmap,
+        beforePng: DiagnosticPng? = null, beforePreview: Bitmap? = null
     ): BorderCleanupResult? {
         if (!options.enabled) return null
         val receiver: ((BorderImage, Bitmap) -> Unit)? = if (capture) { kind, image ->
-            files[kind] = DiagnosticPng.capture(cacheDir, image)
-            if (kind in previewImages) previews[kind] = preview(image)
+            files[kind] = if (kind == BorderImage.BEFORE && beforePng != null) beforePng
+                else DiagnosticPng.capture(cacheDir, image).also(ownedPngs::add)
+            if (kind in previewImages) {
+                previews[kind] = if (kind == BorderImage.BEFORE && beforePreview != null)
+                    checkNotNull(beforePreview.copy(Bitmap.Config.ARGB_8888, false)) else preview(image)
+            }
         } else null
-        return cleanDocumentEdges(source, enhanced, options, cancelled, progress, receiver)
+        val captureRaster: ((BorderImage, BorderDiagnosticRaster) -> Unit)? = if (capture) { kind, raster ->
+            files[kind] = DiagnosticImage { destination ->
+                val bitmap = raster.bitmap()
+                try {
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, destination)) {
+                        "边缘诊断 PNG 编码失败"
+                    }
+                } finally { bitmap.recycle() }
+            }
+            if (kind in previewImages) previews[kind] = raster.bitmap(maxEdge = 1200, preserveMaskPixels = true, cancelled = cancelled)
+        } else null
+        return cleanDocumentEdgesWithRasters(source, enhanced, options, cancelled, progress, captureRaster, receiver)
     }
 
     fun discard() {
@@ -113,7 +181,7 @@ internal class BorderDiagnostics : AutoCloseable {
         previews.values.forEach { it.recycle() }
     }
 
-    override fun close() = files.values.forEach { it.close() }
+    override fun close() = ownedPngs.forEach { it.close() }
 
     private companion object {
         val previewImages = setOf(BorderImage.BEFORE, BorderImage.AFTER, BorderImage.CANDIDATE,

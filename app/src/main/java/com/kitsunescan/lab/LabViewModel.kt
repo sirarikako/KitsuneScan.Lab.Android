@@ -1114,7 +1114,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                     enhancedPreview = displayPreview(enhancedSource)
                 }
                 val border = borderImages.run(original, enhancedSource, settings.border, cacheDir, true,
-                    cancelled::get, { message -> runOnUiThread { status = message } }, ::displayPreview)
+                    cancelled::get, { message -> runOnUiThread { status = message } }, ::displayPreview,
+                    beforePng = enhancedPng, beforePreview = enhancedPreview)
                 val modelSource = border?.bitmap ?: enhancedSource
                 if (modelSource !== enhancedSource) {
                     cleanedBitmap = modelSource
@@ -1300,7 +1301,8 @@ internal class LabViewModel(application: Application) : AndroidViewModel(applica
                             enhancedPreview = displayPreview(enhancedSource)
                         }
                         border = borderImages.run(flattened, enhancedSource, settings.border, cacheDir, index == repeat,
-                            cancelled::get, { message -> runOnUiThread { status = message } }, ::displayPreview)
+                            cancelled::get, { message -> runOnUiThread { status = message } }, ::displayPreview,
+                            beforePng = enhancedPng, beforePreview = enhancedPreview)
                         val modelSource = border?.bitmap ?: enhancedSource
                         if (modelSource !== enhancedSource) enhanced?.bitmap?.recycle()
                         val result = if (index == repeat) {

@@ -72,7 +72,8 @@ internal fun JSONObject.recordPreprocessing(
     put("border_cleanup", config.border.runJson(border, base.width, base.height))
     put("preprocessing_stages", JSONArray(buildList {
         if (enhancement != null) add("color_enhancement")
-        if (border?.paperLuma != null) add("edge_analysis")
+        if (border?.paperAnalysisMs != null) add("edge_paper_analysis")
+        if (!border?.sides.isNullOrEmpty()) add("edge_analysis")
         if (border?.shadowMs != null) add("edge_shadow_compensation")
         if (border?.cleanupMs != null) add("border_cleanup")
         if (profile.scale != 1.0) add("inference_scale")
@@ -216,7 +217,11 @@ internal class PreprocessingResult(
             prepared.colorResult?.let { png("color_result.png", it) }
             prepared.colorMask?.let { png("color_mask.png", it) }
             png("preprocessed.png", bitmap)
-            borderDiagnostics.files.forEach { (kind, image) -> entry(kind.fileName) { image.writeTo(zip) } }
+            if (borderDiagnostics.files.isNotEmpty()) {
+                val started = SystemClock.elapsedRealtime()
+                borderDiagnostics.files.forEach { (kind, image) -> entry(kind.fileName) { image.writeTo(zip) } }
+                exportMetadata.getJSONObject("border_cleanup").put("export_images_ms", SystemClock.elapsedRealtime() - started)
+            }
             writeBackgroundAnalysis(exportMetadata, zip)
             entry("metadata.json") { zip.write(exportMetadata.toString(2).toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }

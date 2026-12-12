@@ -340,6 +340,20 @@ private fun BorderCleanupControls(c: LabConfig, enabled: Boolean, vm: LabViewMod
                 update { it.copy(protectStrokes = v) }
             }
             Toggle("彩色内容保护", options.protectColor, enabled) { v -> update { it.copy(protectColor = v) } }
+            Toggle("纸张边缘轮廓追踪", options.profile.enabled, enabled && options.removeBorder) { v ->
+                update { it.copy(profile = it.profile.copy(enabled = v)) }
+            }
+            if (options.removeBorder && options.profile.enabled) {
+                Toggle("轮廓自适应亮度", options.profile.adaptiveLuma, enabled) { v ->
+                    update { it.copy(profile = it.profile.copy(adaptiveLuma = v)) }
+                }
+                EnhancementSlider("轮廓最大断点", options.profile.maxGap, 0..16, enabled, " px") { v ->
+                    update { it.copy(profile = it.profile.copy(maxGap = v)) }
+                }
+                EnhancementSlider("轮廓距外边最大距离", options.profile.maxInset, 0..8, enabled, " px") { v ->
+                    update { it.copy(profile = it.profile.copy(maxInset = v)) }
+                }
+            }
         }
     }
 }
