@@ -6,10 +6,14 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.channels.Channels
 
+fun interface DiagnosticImage {
+    fun writeTo(destination: OutputStream)
+}
+
 /** A private PNG whose backing file disappears when this handle closes, even on process exit. */
-class DiagnosticPng private constructor(private val data: RandomAccessFile) : AutoCloseable {
+class DiagnosticPng private constructor(private val data: RandomAccessFile) : AutoCloseable, DiagnosticImage {
     @Synchronized
-    fun writeTo(destination: OutputStream) {
+    override fun writeTo(destination: OutputStream) {
         data.seek(0)
         val buffer = ByteArray(64 * 1024)
         while (true) {

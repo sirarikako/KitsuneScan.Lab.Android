@@ -40,6 +40,7 @@ internal fun LabConfig.preprocessingKey(autoRecommendation: LabPreprocessing? = 
                 sigmaDivisor = defaults.enhancement.sigmaDivisor,
                 amount = if (enhancement.sharpen) enhancement.amount else defaults.enhancement.amount)
         },
+        border = border.activeKey(),
         colorEnabled = colorEnabled,
         colorIndex = if (colorEnabled) colorIndex else defaults.colorIndex,
         colorMethodIndex = if (colorEnabled) colorMethodIndex else InkDetection.COMBINED.ordinal,
@@ -61,14 +62,23 @@ internal fun JSONObject.recordPreprocessing(
     effectiveWindow: Int,
     scaleMs: Long,
     enhancement: EnhancementRun?,
+    border: BorderCleanupReport?,
     colorMs: Long?,
     decision: PreprocessingDecision
 ) {
     val color = decision.color
     put("preprocessing_mode", decision.effective.name)
     put("image_state_analysis", decision.toJson())
+    put("border_cleanup", config.border.runJson(border, base.width, base.height))
     put("preprocessing_stages", JSONArray(buildList {
         if (enhancement != null) add("color_enhancement")
+        if (border?.paperAnalysisMs != null) add("edge_paper_analysis")
+        if (!border?.sides.isNullOrEmpty()) add("edge_analysis")
+        if (border?.boundaryMs != null) add("paper_boundary_analysis")
+        if (border?.shadowMs != null) add("edge_shadow_compensation")
+        if (border?.cleanupMs != null && config.border.removeBorder) add("border_cleanup")
+        if ((border?.residualRemoved ?: 0) > 0) add("edge_residual_cleanup")
+        if (config.border.boundary.diagnoseNoise && border?.boundaryMs != null) add("edge_noise_diagnostics")
         if (profile.scale != 1.0) add("inference_scale")
         if (color.enabled) add("color_preerase")
         if (decision.binarize) add("gaussian_adaptive_threshold")
@@ -158,6 +168,7 @@ internal class PreprocessingResult(
     private val prepared: ExperimentalImagePreprocessing.ModelInput,
     private val basePreprocessed: DiagnosticPng?,
     private val inferenceOriginal: DiagnosticPng?,
+    private val borderDiagnostics: BorderDiagnostics,
     private val metadata: JSONObject,
     private val report: String
 ) : AutoCloseable {
@@ -168,6 +179,7 @@ internal class PreprocessingResult(
         original.recycle()
         basePreprocessed?.close()
         inferenceOriginal?.close()
+        borderDiagnostics.close()
     }
 
     fun writeTo(destination: OutputStream) {
@@ -179,6 +191,7 @@ internal class PreprocessingResult(
             put("model_input_file", "preprocessed.png")
             put("inference_original_file", when {
                 inferenceOriginal != null -> "inference_original.png"
+                BorderImage.AFTER in borderDiagnostics.files -> BorderImage.AFTER.fileName
                 basePreprocessed != null -> "base_preprocessed.png"
                 else -> "original.png"
             })
@@ -189,6 +202,7 @@ internal class PreprocessingResult(
                 if (prepared.colorResult != null) put("color_result.png", "inference_after_color_preerase")
                 if (prepared.colorMask != null) put("color_mask.png", "color_preerase_mask_in_inference_grid")
                 put("preprocessed.png", "final_model_input_in_inference_grid")
+                borderDiagnostics.files.keys.forEach { put(it.fileName, it.meaning) }
             })
         }
         ZipOutputStream(destination.buffered()).use { zip ->
@@ -206,6 +220,11 @@ internal class PreprocessingResult(
             prepared.colorResult?.let { png("color_result.png", it) }
             prepared.colorMask?.let { png("color_mask.png", it) }
             png("preprocessed.png", bitmap)
+            if (borderDiagnostics.files.isNotEmpty()) {
+                val started = SystemClock.elapsedRealtime()
+                borderDiagnostics.files.forEach { (kind, image) -> entry(kind.fileName) { image.writeTo(zip) } }
+                exportMetadata.getJSONObject("border_cleanup").put("export_images_ms", SystemClock.elapsedRealtime() - started)
+            }
             writeBackgroundAnalysis(exportMetadata, zip)
             entry("metadata.json") { zip.write(exportMetadata.toString(2).toByteArray(Charsets.UTF_8)) }
             entry("run_log.txt") { zip.write(report.toByteArray(Charsets.UTF_8)) }

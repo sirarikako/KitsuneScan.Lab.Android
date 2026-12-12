@@ -221,6 +221,7 @@ private fun ProcessingPage(vm: LabViewModel, openPhotos: () -> Unit, openImage: 
                         label = { Text("二值化偏移（0–30）") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                     Toggle("高斯窗口随推理倍率调整", c.scaleWindow, enabled) { v -> vm.updateConfig { it.copy(scaleWindow = v) } }
                 }
+                BorderCleanupControls(c, enabled, vm)
                 Group("彩笔预擦除", if (c.colorEnabled) "开启" else "关闭", false) {
                     Toggle("彩笔预擦除（可能擦除彩色印刷内容）", c.colorEnabled, enabled) { v -> vm.updateConfig { it.copy(colorEnabled = v) } }
                     if (c.colorEnabled) {
@@ -307,6 +308,75 @@ private fun ImageAnalysisSummary(vm: LabViewModel) {
             }
         }
         Text("规则可信程度：${analysis.confidence.label} · 分析耗时 ${analysis.durationMs} ms · 算法 v${ImageStateAnalyzer.VERSION}", style = style)
+    }
+}
+
+@Composable
+private fun BorderCleanupControls(c: LabConfig, enabled: Boolean, vm: LabViewModel) {
+    val options = c.border
+    val strengthLabels = com.kitsunescan.restoration.BorderCleanupStrength.entries.zip(listOf("保守", "平衡", "强力"))
+    fun update(change: (com.kitsunescan.restoration.BorderCleanupOptions) -> com.kitsunescan.restoration.BorderCleanupOptions) =
+        vm.updateConfig { it.copy(border = change(it.border)) }
+    val summary = listOfNotNull(
+        strengthLabels.first { it.first == options.strength }.second.takeIf { options.removeBorder },
+        "阴影补偿".takeIf { options.compensateShadow }
+    ).joinToString(" · ").ifEmpty { "关闭" }
+    Group("边缘清理", summary, false) {
+        Toggle("自动去黑边", options.removeBorder, enabled) { v -> update { it.copy(removeBorder = v) } }
+        Choice("去黑边强度", options.strength, strengthLabels, enabled && options.removeBorder) { v ->
+            update { it.copy(strength = v) }
+        }
+        Toggle("边缘阴影补偿", options.compensateShadow, enabled) { v -> update { it.copy(compensateShadow = v) } }
+        if (options.removeBorder) {
+            Toggle("动态纸张边界检测", options.boundary.enabled, enabled) { v ->
+                update { it.copy(boundary = it.boundary.copy(enabled = v)) }
+            }
+            if (options.boundary.enabled) {
+                Toggle("边缘浅色残留净化", options.boundary.cleanupResidual, enabled) { v ->
+                    update { it.copy(boundary = it.boundary.copy(cleanupResidual = v)) }
+                }
+            }
+        }
+        Toggle("边缘杂质诊断（实验）", options.boundary.diagnoseNoise, enabled) { v ->
+            update { it.copy(boundary = it.boundary.copy(diagnoseNoise = v)) }
+        }
+        if (options.enabled) Group("高级参数", "${options.searchPercent}% · ${options.transitionPixels} px", false) {
+            if ((options.removeBorder && options.boundary.enabled) || options.boundary.diagnoseNoise) {
+                EnhancementSlider("动态最大搜索范围", (options.boundary.maxSearchPercent * 100).roundToInt(),
+                    200..800 step 10, enabled, "%", decimal = true) { v ->
+                    update { it.copy(boundary = it.boundary.copy(maxSearchPercent = v / 100.0)) }
+                }
+            }
+            Toggle("旧版连通检测", options.boundary.connected, enabled && options.removeBorder) { v ->
+                update { it.copy(boundary = it.boundary.copy(connected = v)) }
+            }
+            EnhancementSlider("旧版边缘检测范围", (options.searchPercent * 100).roundToInt(), 50..500 step 5,
+                enabled, "%", decimal = true) { v -> update { it.copy(searchPercent = v / 100.0) } }
+            EnhancementSlider("黑边亮度阈值", options.darkThreshold, 30..200, enabled && options.removeBorder) { v ->
+                update { it.copy(darkThreshold = v) }
+            }
+            EnhancementSlider("过渡宽度（短边 1000 px 时）", options.transitionPixels, 1..10, enabled, " px") { v ->
+                update { it.copy(transitionPixels = v) }
+            }
+            Toggle("文字及细线保护", options.protectStrokes, enabled && options.removeBorder) { v ->
+                update { it.copy(protectStrokes = v) }
+            }
+            Toggle("彩色内容保护", options.protectColor, enabled) { v -> update { it.copy(protectColor = v) } }
+            Toggle("纸张边缘轮廓追踪", options.profile.enabled, enabled && options.removeBorder) { v ->
+                update { it.copy(profile = it.profile.copy(enabled = v)) }
+            }
+            if (options.removeBorder && options.profile.enabled) {
+                Toggle("轮廓自适应亮度", options.profile.adaptiveLuma, enabled) { v ->
+                    update { it.copy(profile = it.profile.copy(adaptiveLuma = v)) }
+                }
+                EnhancementSlider("轮廓最大断点", options.profile.maxGap, 0..16, enabled, " px") { v ->
+                    update { it.copy(profile = it.profile.copy(maxGap = v)) }
+                }
+                EnhancementSlider("轮廓距外边最大距离", options.profile.maxInset, 0..8, enabled, " px") { v ->
+                    update { it.copy(profile = it.profile.copy(maxInset = v)) }
+                }
+            }
+        }
     }
 }
 

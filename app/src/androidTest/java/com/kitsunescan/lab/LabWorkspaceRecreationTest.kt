@@ -12,6 +12,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assume.assumeTrue
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kitsunescan.restoration.Backend
@@ -90,7 +92,8 @@ class LabWorkspaceRecreationTest {
                     scenario.onActivity { a ->
                         val vm = a.lab
                         vm.updateConfig { it.copy(preprocessing = LabPreprocessing.COLOR_ENHANCEMENT,
-                            scaleIndex = 1, interpolationIndex = 1, colorEnabled = true, colorDilation = 1) }
+                            scaleIndex = 1, interpolationIndex = 1, colorEnabled = true, colorDilation = 1,
+                            border = it.border.copy(removeBorder = false, compensateShadow = false)) }
                         assertTrue(vm.canPreprocess)
                         assertFalse(vm.canRun)
                         vm.preprocess()
@@ -387,10 +390,13 @@ class LabWorkspaceRecreationTest {
                         val darkPaper = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888)
                         try {
                             darkPaper.eraseColor(android.graphics.Color.rgb(215, 215, 215))
+                            android.graphics.Canvas(darkPaper).drawRect(0f, 0f, 5f, 320f,
+                                android.graphics.Paint().apply { color = android.graphics.Color.BLACK })
                             autoSource.outputStream().use { assertTrue(darkPaper.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                         } finally { darkPaper.recycle() }
                         scenario.onActivity { a ->
-                            a.lab.updateConfig { it.copy(preprocessing = LabPreprocessing.AUTO, scaleIndex = 0) }
+                            a.lab.updateConfig { it.copy(preprocessing = LabPreprocessing.AUTO, scaleIndex = 0,
+                                border = com.kitsunescan.restoration.BorderCleanupOptions()) }
                             a.lab.selectImage(Uri.fromFile(autoSource))
                         }
                         awaitIdle(scenario)
@@ -399,6 +405,14 @@ class LabWorkspaceRecreationTest {
                         scenario.onActivity { a ->
                             assertTrue(a.lab.status, a.lab.hasCache && a.lab.canExport)
                             assertEquals(ImageState.RAW_LIKE, a.lab.imageAnalysis?.state)
+                            a.lab.selectComparison(LabComparison.BORDER_BEFORE_AFTER.ordinal)
+                            a.lab.updateViewport(3f, 0.4f, 0.6f)
+                            a.lab.selectComparison(LabComparison.BORDER_MASKS.ordinal)
+                            assertEquals(320 to 320, a.lab.comparisonGrid)
+                            assertEquals(3f, a.lab.zoom, 0f)
+                            assertEquals(0.4f, a.lab.centerX, 0f)
+                            assertEquals(0.6f, a.lab.centerY, 0f)
+                            assertTrue(a.lab.pair.first != null && a.lab.pair.second != null)
                             a.lab.saveZip(Uri.fromFile(zip))
                         }
                         awaitIdle(scenario)
@@ -415,8 +429,22 @@ class LabWorkspaceRecreationTest {
                             val modelInput = archive.getInputStream(archive.getEntry("model_input.png")).use {
                                 checkNotNull(BitmapFactory.decodeStream(it))
                             }
-                            try { assertTrue(android.graphics.Color.red(modelInput.getPixel(20, 20)) >= 245) }
-                            finally { modelInput.recycle() }
+                            val edge = metadata.getJSONObject("border_cleanup")
+                            assertEquals(1600, edge.getInt("removed_pixels"))
+                            assertEquals(3, edge.getInt("algorithm_version"))
+                            assertNotNull(archive.getEntry("paper_boundary_confidence.png"))
+                            assertNotNull(archive.getEntry("paper_boundary_overlay.png"))
+                            assertNotNull(archive.getEntry("exterior_background_mask.png"))
+                            assertNotNull(archive.getEntry("enhanced_before_border_cleanup.png"))
+                            assertNotNull(archive.getEntry("border_candidate_mask.png"))
+                            assertNotNull(archive.getEntry("border_cleanup_mask.png"))
+                            assertNotNull(archive.getEntry("border_protected_mask.png"))
+                            assertNotNull(archive.getEntry("enhanced_after_border_cleanup.png"))
+                            assertNull(archive.getEntry("edge_shadow_gain_map.png"))
+                            try {
+                                assertTrue(android.graphics.Color.red(modelInput.getPixel(20, 20)) >= 245)
+                                assertTrue(android.graphics.Color.red(modelInput.getPixel(2, 160)) >= 245)
+                            } finally { modelInput.recycle() }
                         }
                     } finally { autoSource.delete() }
                 } finally {

@@ -28,6 +28,7 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
             preprocessing = LabPreprocessing.entries.find { it.name == j.optString("preprocessing") }
                 ?: if (j.optBoolean("binarizationEnabled", true)) LabPreprocessing.GAUSSIAN_BINARY else LabPreprocessing.NONE,
             enhancement = j.optJSONObject("enhancement")?.readColorEnhancement() ?: d.enhancement,
+            border = j.optJSONObject("border_cleanup")?.readBorderCleanup() ?: d.border,
             window = w?.toString() ?: d.window,
             offset = o?.toString() ?: d.offset,
             mirror = j.optBoolean("mirror", d.mirror),
@@ -59,6 +60,7 @@ internal class LabPreferences(private val prefs: SharedPreferences) {
             put("scaleWindow", c.scaleWindow)
             put("preprocessing", c.preprocessing.name)
             put("enhancement", c.enhancement.toJson())
+            put("border_cleanup", c.border.toJson())
             put("binarizationEnabled", c.binarizationEnabled)
             put("window", c.window.takeIf { it.toIntOrNull()?.let { n -> n in 11..151 && n % 2 == 1 } == true } ?: old.optString("window", "101"))
             put("offset", c.offset.takeIf { it.toIntOrNull()?.let { n -> n in 0..30 } == true } ?: old.optString("offset", "10"))

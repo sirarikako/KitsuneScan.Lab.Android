@@ -22,7 +22,10 @@ class LabComparisonTest {
             LabComparison.INPUT_RESIDUAL to emptyList(),
             LabComparison.INPUT_NOISE to emptyList(),
             LabComparison.ORIGINAL_PREPROCESSED to emptyList(),
-            LabComparison.BASE_ENHANCED to emptyList()
+            LabComparison.BASE_ENHANCED to emptyList(),
+            LabComparison.BORDER_BEFORE_AFTER to emptyList(),
+            LabComparison.BORDER_MASKS to emptyList(),
+            LabComparison.EDGE_SHADOW to emptyList()
         )
         assertEquals(LabComparison.entries.toSet(), expected.keys)
         LabComparison.entries.forEach {

@@ -188,6 +188,81 @@ class LabAutomaticPreprocessingTest {
     }
 
     @Test
+    fun edgeSettingsInvalidateTheGaussianPreviewAndReachTheExportedModelInput() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE)
+        val oldConfig = preferences.getString("labConfigV1", null)
+        val source = File.createTempFile("edge-input", ".png", context.cacheDir)
+        val zip = File.createTempFile("edge-output", ".zip", context.cacheDir)
+        try {
+            val image = Bitmap.createBitmap(320, 384, Bitmap.Config.ARGB_8888)
+            try {
+                image.eraseColor(Color.WHITE)
+                val canvas = Canvas(image)
+                val paint = Paint()
+                for (y in 0..6) {
+                    val shade = 158 + y * 14
+                    paint.color = Color.rgb(shade, shade, shade)
+                    canvas.drawRect(0f, y.toFloat(), 320f, y + 1f, paint)
+                }
+                paint.color = Color.BLACK
+                canvas.drawRect(0f, 30f, 5f, 384f, paint)
+                canvas.drawRect(15f, 75f, 16f, 200f, paint)
+                source.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { image.recycle() }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                await(scenario) { !it.busy }
+                scenario.onActivity {
+                    it.lab.resetOptions()
+                    it.lab.selectImage(Uri.fromFile(source))
+                }
+                await(scenario) { !it.busy && !it.analyzingImage }
+                for (enabled in listOf(false, true)) {
+                    scenario.onActivity { a ->
+                        val lab = a.lab
+                        lab.updateConfig { c ->
+                            c.copy(border = c.border.copy(removeBorder = enabled, compensateShadow = enabled))
+                        }
+                        assertFalse(lab.hasResult)
+                        lab.preprocess()
+                    }
+                    await(scenario) { !it.busy }
+                    scenario.onActivity {
+                        assertTrue(it.lab.status, it.lab.preprocessingOnly && it.lab.canExport)
+                        it.lab.saveZip(Uri.fromFile(zip))
+                    }
+                    await(scenario) { !it.busy }
+                    ZipFile(zip).use { archive ->
+                        val metadata = JSONObject(archive.getInputStream(archive.getEntry("metadata.json"))
+                            .bufferedReader().use { it.readText() })
+                        val model = archive.getInputStream(archive.getEntry("preprocessed.png")).use {
+                            checkNotNull(BitmapFactory.decodeStream(it))
+                        }
+                        try {
+                            assertTrue(metadata.getBoolean("binarization_enabled"))
+                            assertEquals(320 to 384, model.width to model.height)
+                            assertEquals(if (enabled) Color.WHITE else Color.BLACK, model.getPixel(2, 100))
+                            assertEquals(Color.BLACK, model.getPixel(15, 100))
+                            assertEquals(enabled, archive.getEntry("border_cleanup_mask.png") != null)
+                            assertEquals(enabled, archive.getEntry("edge_shadow_gain_map.png") != null)
+                            assertEquals(enabled, archive.getEntry("background_estimation.png") != null)
+                            assertEquals(enabled, archive.getEntry("edge_shadow_compensated.png") != null)
+                            if (enabled) {
+                                val stages = metadata.getJSONArray("preprocessing_stages").toString()
+                                assertTrue(stages.indexOf("edge_shadow_compensation") < stages.indexOf("gaussian_adaptive_threshold"))
+                            }
+                        } finally { model.recycle() }
+                    }
+                }
+            }
+        } finally {
+            preferences.edit().putString("labConfigV1", oldConfig).commit()
+            source.delete()
+            zip.delete()
+        }
+    }
+
+    @Test
     fun jpegCompressionAndTransparentPngAreHandledOnTheBitmapPath() {
         val binary = Bitmap.createBitmap(320, 384, Bitmap.Config.ARGB_8888)
         try {

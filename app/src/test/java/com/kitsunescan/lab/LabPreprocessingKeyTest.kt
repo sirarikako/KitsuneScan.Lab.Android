@@ -47,4 +47,43 @@ class LabPreprocessingKeyTest {
         assertNotEquals(auto.preprocessingKey(LabPreprocessing.COLOR_ENHANCEMENT),
             edited.preprocessingKey(LabPreprocessing.COLOR_ENHANCEMENT))
     }
+
+    @Test
+    fun edgeParametersOnlyInvalidateWhenTheirStageUsesThem() {
+        val config = LabConfig()
+        assertNotEquals(config.preprocessingKey(), config.copy(border = config.border.copy(searchPercent = 3.0)).preprocessingKey())
+        val shadowOnly = config.copy(border = config.border.copy(removeBorder = false))
+        assertEquals(shadowOnly.preprocessingKey(),
+            shadowOnly.copy(border = shadowOnly.border.copy(darkThreshold = 165, protectStrokes = false)).preprocessingKey())
+        assertNotEquals(shadowOnly.preprocessingKey(),
+            shadowOnly.copy(border = shadowOnly.border.copy(protectColor = false)).preprocessingKey())
+        val disabled = shadowOnly.copy(border = shadowOnly.border.copy(compensateShadow = false))
+        assertEquals(disabled.preprocessingKey(),
+            disabled.copy(border = disabled.border.copy(searchPercent = 5.0, protectColor = false)).preprocessingKey())
+    }
+
+    @Test
+    fun profileChangesInvalidateOnlyWhenTracingIsActive() {
+        val config = LabConfig()
+        val edited = config.copy(border = config.border.copy(profile = config.border.profile.copy(maxGap = 9)))
+        assertNotEquals(config.preprocessingKey(), edited.preprocessingKey())
+        val off = config.copy(border = config.border.copy(profile = config.border.profile.copy(enabled = false)))
+        assertEquals(off.preprocessingKey(), off.copy(border = off.border.copy(
+            profile = off.border.profile.copy(maxGap = 15, adaptiveLuma = false))).preprocessingKey())
+        val shadowOnly = config.copy(border = config.border.copy(removeBorder = false))
+        assertEquals(shadowOnly.preprocessingKey(), edited.copy(border = edited.border.copy(removeBorder = false)).preprocessingKey())
+    }
+
+    @Test
+    fun boundaryAndNoiseCacheKeysReflectEffectiveOptions() {
+        val defaults = LabConfig()
+        assertNotEquals(defaults.preprocessingKey(), defaults.copy(border = defaults.border.copy(
+            boundary = defaults.border.boundary.copy(maxSearchPercent = 6.0))).preprocessingKey())
+        val legacy = defaults.copy(border = defaults.border.copy(boundary = defaults.border.boundary.copy(enabled = false)))
+        assertEquals(legacy.preprocessingKey(), legacy.copy(border = legacy.border.copy(
+            boundary = legacy.border.boundary.copy(maxSearchPercent = 6.0, cleanupResidual = false))).preprocessingKey())
+        val disabled = defaults.copy(border = defaults.border.copy(removeBorder = false, compensateShadow = false))
+        assertNotEquals(disabled.preprocessingKey(), disabled.copy(border = disabled.border.copy(
+            boundary = disabled.border.boundary.copy(diagnoseNoise = true))).preprocessingKey())
+    }
 }
