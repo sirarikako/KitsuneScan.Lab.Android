@@ -333,7 +333,8 @@ data class EffectiveConfig(
     ),
     val outputInterpolation: ScaleInterpolation = profile.interpolation,
     val schemaVersion: Int = 1,
-    val binarizationEnabled: Boolean = true
+    val binarizationEnabled: Boolean = true,
+    val preprocessing: PreprocessingReport? = null
 ) {
     init {
         require(outputWidth == inputWidth && outputHeight == inputHeight)
@@ -348,9 +349,13 @@ data class RestorationOutput(
     val modelVersion: String,
     val modelSha256: String,
     val binaryReference: BinaryReference? = null,
-    val whiteBackground: Int? = null
+    val whiteBackground: Int? = null,
+    /** Caller-owned, lossless L1 input. Absent for binary and unchanged RGB pages. */
+    val rgbReference: Bitmap? = null
 ) {
     init {
+        require(rgbReference == null || (binaryReference == null && rgbReference.width == bitmap.width &&
+            rgbReference.height == bitmap.height))
         require(binaryReference == null || (binaryReference.width == bitmap.width && binaryReference.height == bitmap.height))
         require(whiteBackground == null || whiteBackground in 0..255)
         require(
@@ -573,11 +578,11 @@ class AndroidRestorationEngine internal constructor(
         onDiagnostics = onDiagnostics,
         cancelled = cancelled,
         progress = progress,
-        quality = experimental.quality,
+        requestedQuality = experimental.quality,
         composition = experimental.composition
     )
 
-    /** One-shot production restoration; color and diagnostic options stay disabled. */
+    /** One-shot production restoration. */
     @OptIn(ExperimentalRestorationApi::class)
     @Synchronized
     fun restore(
@@ -588,13 +593,10 @@ class AndroidRestorationEngine internal constructor(
         options: RestorationOptions,
         cancelled: () -> Boolean = { false },
         progress: (Int, Int) -> Unit = { _, _ -> }
-    ): RestorationOutput = restore(
-        model, source, profile, runtime,
-        experimental = ExperimentalRestorationOptions(
-            quality = QualityInferenceOptions(mirror = options.mirror, binarizationEnabled = options.binarizationEnabled),
-            composition = options.composition
-        ),
-        cancelled = cancelled, progress = progress
+    ): RestorationOutput = restoreInternal(
+        model, source, profile, runtime, BlendMode.NATIVE, 8, null, cancelled, progress,
+        QualityInferenceOptions(mirror = options.mirror, binarizationEnabled = options.binarizationEnabled),
+        options.composition, preprocessing = options.preprocessing
     )
 
     /** Retains an independent Float32 snapshot for repeated production composition. */
@@ -608,14 +610,17 @@ class AndroidRestorationEngine internal constructor(
         options: RestorationOptions = RestorationOptions(),
         cancelled: () -> Boolean = { false },
         progress: (Int, Int) -> Unit = { _, _ -> }
-    ): RecomposableRestoration = restoreRecomposable(
-        model, source, profile, runtime,
-        experimental = ExperimentalRestorationOptions(
-            quality = QualityInferenceOptions(mirror = options.mirror, binarizationEnabled = options.binarizationEnabled),
-            composition = options.composition
-        ),
-        cancelled = cancelled, progress = progress
-    )
+    ): RecomposableRestoration {
+        require(options.preprocessing == null) { "Use one-shot restore for preprocessing references" }
+        return restoreRecomposable(
+            model, source, profile, runtime,
+            experimental = ExperimentalRestorationOptions(
+                quality = QualityInferenceOptions(mirror = options.mirror, binarizationEnabled = options.binarizationEnabled),
+                composition = options.composition
+            ),
+            cancelled = cancelled, progress = progress
+        )
+    }
 
     /** One model inference with an explicitly retained Float32 recomposition snapshot. */
     @ExperimentalRestorationApi
@@ -683,10 +688,11 @@ class AndroidRestorationEngine internal constructor(
         onDiagnostics: ((RestorationDiagnostics) -> Unit)?,
         cancelled: () -> Boolean,
         progress: (Int, Int) -> Unit,
-        quality: QualityInferenceOptions = QualityInferenceOptions(),
+        requestedQuality: QualityInferenceOptions = QualityInferenceOptions(),
         composition: QualityComposition = QualityComposition(),
         onArtifacts: ((QualityArtifacts) -> Unit)? = null,
-        onEvaluation: ((QualityEvaluation) -> Unit)? = null
+        onEvaluation: ((QualityEvaluation) -> Unit)? = null,
+        preprocessing: PreprocessingOptions? = null
     ): RestorationOutput {
         guard()
         check(!closed) { "Engine closed" }
@@ -714,8 +720,22 @@ class AndroidRestorationEngine internal constructor(
             var chosen = if (auto) (if (npuAvailable) Backend.NPU else Backend.CPU) else runtime.backend
             var fallback = if (auto && !npuAvailable) "HTP unavailable or unsupported by model" else null
 
+            val paperStart = SystemClock.elapsedRealtime()
+            val paper = preprocessing?.prepare(source, cancelled)
+            val paperMs = if (paper == null) 0L else SystemClock.elapsedRealtime() - paperStart
+            val base = paper?.bitmap ?: source
+            val quality = if (paper == null) requestedQuality else requestedQuality.copy(
+                color = paper.report.requested.ink,
+                binarizationEnabled = paper.report.actual == PaperMode.GAUSSIAN_BINARY
+            )
             val scaleStart = SystemClock.elapsedRealtime()
-            val scaled = InferenceScaleAdapter.resize(source, plan, profile.interpolation)
+            var scaledPage: Bitmap? = null
+            val scaled = try {
+                if (cancelled()) throw CancellationException("已取消")
+                InferenceScaleAdapter.resize(base, plan, profile.interpolation).also { scaledPage = it }
+            } finally {
+                if (base !== source && base !== scaledPage) base.recycle()
+            }
             val scaleMs = SystemClock.elapsedRealtime() - scaleStart
             val captureDiagnostics = onDiagnostics != null
             val captureArtifacts = onArtifacts != null || onEvaluation != null || composition.requiresArtifacts()
@@ -795,6 +815,7 @@ class AndroidRestorationEngine internal constructor(
                 var composedInference: Bitmap? = null
                 var protectedInference: Bitmap? = null
                 var finalOutput: Bitmap? = null
+                var rgbReference: Bitmap? = null
                 var diagOriginal: Bitmap? = null
                 var diagRaw: Bitmap? = null
                 try {
@@ -822,7 +843,7 @@ class AndroidRestorationEngine internal constructor(
                     if (cancelled()) throw CancellationException("已取消")
 
                     val scaleReport = "输入图 ${source.width}×${source.height} → 推理 ${scaled.width}×${scaled.height} → 输出 ${finalOutput.width}×${finalOutput.height} | " +
-                        "${profile.scale}× | ${if (scaled === source) "无插值" else profile.interpolation.name} | " +
+                        "${profile.scale}× | ${if (scaled === base) "无插值" else profile.interpolation.name} | " +
                         (if (quality.binarizationEnabled) "窗口 ${profile.window} → $effectiveWindow" else "二值化关闭 · RGB 输入") + " | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
                     val fullLog = "$scaleReport\n${raw.log}" +
                         "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold} · 强制擦白阈值: ${composition.hardEraseThreshold} · AI 扩张: ${composition.expansionMode.name}/${composition.dilationRadius}px (推理网格)/${composition.expansionTarget.name}" +
@@ -874,10 +895,10 @@ class AndroidRestorationEngine internal constructor(
                         actualProviders = raw.providers,
                         sessionHit = raw.sessionHit,
                         wholeRunFallbackReason = fallback,
-                        totalMs = raw.totalMs,
+                        totalMs = raw.totalMs + paperMs,
                         ortRunMs = raw.runMs,
                         loadMs = raw.loadMs,
-                        prepMs = raw.prepMs,
+                        prepMs = raw.prepMs + paperMs,
                         inferMs = raw.inferMs,
                         scaleMs = scaleMs,
                         restoreGridMs = restoreGridMs,
@@ -887,6 +908,9 @@ class AndroidRestorationEngine internal constructor(
                         modelRunCount = raw.modelRunCount
                     )
                     onArtifacts?.invoke(checkNotNull(raw.qualityArtifacts))
+                    val report = paper?.report?.copy(inkPixels = raw.inkPixels)
+                    rgbReference = report?.reference(scaled, raw.repairedInput, source, profile.interpolation)
+                    if (report != null && cancelled()) throw CancellationException("已取消")
                     return RestorationOutput(
                         bitmap = checkNotNull(finalOutput),
                         effectiveConfig = EffectiveConfig(
@@ -898,17 +922,19 @@ class AndroidRestorationEngine internal constructor(
                             inferenceWidth = scaled.width,
                             inferenceHeight = scaled.height,
                             effectiveWindow = effectiveWindow,
-                            binarizationEnabled = quality.binarizationEnabled
+                            binarizationEnabled = quality.binarizationEnabled,
+                            preprocessing = report
                         ),
                         execution = metadata,
                         modelId = model.id,
                         modelVersion = model.version,
                         modelSha256 = model.sha256,
                         binaryReference = raw.binaryReference,
-                        whiteBackground = raw.whiteBackground
+                        whiteBackground = raw.whiteBackground,
+                        rgbReference = rgbReference
                     )
                 } catch (t: Throwable) {
-                    listOfNotNull(finalOutput, composedInference, protectedInference, diagOriginal, diagRaw, raw.result, raw.preprocessed, raw.score, raw.colorMask, raw.colorResult)
+                    listOfNotNull(rgbReference, finalOutput, composedInference, protectedInference, diagOriginal, diagRaw, raw.result, raw.preprocessed, raw.score, raw.colorMask, raw.colorResult)
                         .filter { it !== source && it !== scaled }
                         .distinct()
                         .forEach { if (!it.isRecycled) it.recycle() }

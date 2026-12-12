@@ -13,7 +13,6 @@ import java.util.concurrent.CancellationException
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-@ExperimentalRestorationApi
 data class ColorEnhancementOptions(
     val backgroundEdge: Int = 320,
     val closingKernel: Int = 17,

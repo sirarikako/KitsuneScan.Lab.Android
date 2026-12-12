@@ -3,7 +3,6 @@ package com.kitsunescan.restoration
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-@ExperimentalRestorationApi
 enum class BorderCleanupStrength(
     val minimumContactFraction: Double,
     val minimumWidthAt1000: Double,
@@ -14,7 +13,6 @@ enum class BorderCleanupStrength(
     STRONG(0.03, 2.5, 45)
 }
 
-@ExperimentalRestorationApi
 data class BorderCleanupOptions(
     val removeBorder: Boolean = true,
     val compensateShadow: Boolean = true,
@@ -44,7 +42,6 @@ data class BorderCleanupOptions(
     fun transitionWidth(shortSide: Int) = (transitionPixels * shortSide / 1000.0).roundToInt().coerceIn(1, 48)
 }
 
-@ExperimentalRestorationApi
 data class BorderProfileOptions(
     val enabled: Boolean = true,
     val adaptiveLuma: Boolean = true,
@@ -72,10 +69,8 @@ data class BorderProfileOptions(
     }
 }
 
-@ExperimentalRestorationApi
 data class BorderProfilePolicy(val lengthFraction: Double, val confidence: Int, val paperGap: Int)
 
-@ExperimentalRestorationApi
 data class PaperBoundaryOptions(
     val enabled: Boolean = true,
     val maxSearchPercent: Double = 5.0,

@@ -7,12 +7,9 @@ import org.opencv.photo.Photo
 import kotlin.math.*
 import java.util.concurrent.CancellationException
 
-@ExperimentalRestorationApi
 enum class InkColors { RED, BLUE, RED_BLUE }
-@ExperimentalRestorationApi
 enum class InkDetection { HSV, RGB, LAB, LOCAL, COMBINED }
 
-@ExperimentalRestorationApi
 data class ColorPreeraseOptions(
     val enabled: Boolean = false,
     val colors: InkColors = InkColors.RED_BLUE,
@@ -26,7 +23,7 @@ data class ColorPreeraseOptions(
 /** OpenCV port of Windows ColorEngine; dilation is in inference-grid pixels. */
 @OptIn(ExperimentalRestorationApi::class)
 internal object ColorPreerase {
-    data class Result(val mask: Bitmap?, val repaired: Bitmap?)
+    data class Result(val mask: Bitmap?, val repaired: Bitmap?, val pixels: Int = 0)
     fun apply(rgba: Mat, options: ColorPreeraseOptions, diagnostics: Boolean, cancelled: () -> Boolean, sample: () -> Unit = {}): Result {
         if (!options.enabled) return Result(null, null)
         val mats = mutableListOf<Mat>()
@@ -163,7 +160,7 @@ internal object ColorPreerase {
                 org.opencv.android.Utils.matToBitmap(rgba,repairedBitmap)
             }
             sample()
-            return Result(maskBitmap,repairedBitmap)
+            return Result(maskBitmap,repairedBitmap,count)
         } catch(t: Throwable) {
             maskBitmap?.recycle()
             repairedBitmap?.recycle()

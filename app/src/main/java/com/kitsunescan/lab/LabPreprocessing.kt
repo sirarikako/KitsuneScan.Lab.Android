@@ -14,13 +14,6 @@ import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-internal enum class LabPreprocessing(val label: String) {
-    AUTO("自动判断（实验）"),
-    NONE("不处理"),
-    GAUSSIAN_BINARY("高斯自适应二值化"),
-    COLOR_ENHANCEMENT("保色白底增强（OpenCV）")
-}
-
 internal fun LabConfig.preprocessingKey(autoRecommendation: LabPreprocessing? = null): LabConfig {
     val defaults = LabConfig()
     val usesEnhancement = preprocessing == LabPreprocessing.COLOR_ENHANCEMENT ||
