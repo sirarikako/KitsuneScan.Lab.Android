@@ -13,6 +13,7 @@ import com.kitsunescan.lab.tools.DiagnosticPng
 import com.kitsunescan.restoration.BorderCleanupOptions
 import com.kitsunescan.restoration.BorderImage
 import com.kitsunescan.restoration.ExperimentalImagePreprocessing
+import com.kitsunescan.restoration.PaperBoundaryOptions
 import com.kitsunescan.restoration.cleanDocumentEdges
 import org.junit.Assert.*
 import org.junit.Test
@@ -40,7 +41,7 @@ class LabBorderDiagnosticTest {
             }
             original.setPixels(row, 0, w, 0, y, w, 1)
         }
-        val settings = BorderCleanupOptions()
+        val settings = BorderCleanupOptions(boundary = PaperBoundaryOptions(enabled = false))
         val enhanced = ExperimentalImagePreprocessing.enhanceColor(original)
         val snapshot = BorderDiagnostics()
         val before = DiagnosticPng.capture(cacheDir, enhanced)

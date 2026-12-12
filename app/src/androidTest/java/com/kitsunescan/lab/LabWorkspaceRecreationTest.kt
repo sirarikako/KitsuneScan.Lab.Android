@@ -431,6 +431,10 @@ class LabWorkspaceRecreationTest {
                             }
                             val edge = metadata.getJSONObject("border_cleanup")
                             assertEquals(1600, edge.getInt("removed_pixels"))
+                            assertEquals(3, edge.getInt("algorithm_version"))
+                            assertNotNull(archive.getEntry("paper_boundary_confidence.png"))
+                            assertNotNull(archive.getEntry("paper_boundary_overlay.png"))
+                            assertNotNull(archive.getEntry("exterior_background_mask.png"))
                             assertNotNull(archive.getEntry("enhanced_before_border_cleanup.png"))
                             assertNotNull(archive.getEntry("border_candidate_mask.png"))
                             assertNotNull(archive.getEntry("border_cleanup_mask.png"))

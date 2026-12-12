@@ -24,7 +24,8 @@ data class BorderCleanupOptions(
     val transitionPixels: Int = 3,
     val protectStrokes: Boolean = true,
     val protectColor: Boolean = true,
-    val profile: BorderProfileOptions = BorderProfileOptions()
+    val profile: BorderProfileOptions = BorderProfileOptions(),
+    val boundary: PaperBoundaryOptions = PaperBoundaryOptions()
 ) {
     init {
         require(searchPercent in 0.5..5.0)
@@ -32,7 +33,7 @@ data class BorderCleanupOptions(
         require(transitionPixels in 1..10)
     }
 
-    val enabled get() = removeBorder || compensateShadow
+    val enabled get() = removeBorder || compensateShadow || boundary.diagnoseNoise
 
     fun searchDepth(size: Int) = (size * searchPercent / 100).roundToInt()
 
@@ -73,3 +74,17 @@ data class BorderProfileOptions(
 
 @ExperimentalRestorationApi
 data class BorderProfilePolicy(val lengthFraction: Double, val confidence: Int, val paperGap: Int)
+
+@ExperimentalRestorationApi
+data class PaperBoundaryOptions(
+    val enabled: Boolean = true,
+    val maxSearchPercent: Double = 5.0,
+    val cleanupResidual: Boolean = true,
+    val diagnoseNoise: Boolean = false,
+    val connected: Boolean = true
+) {
+    init { require(maxSearchPercent in 2.0..8.0) }
+
+    fun depth(normal: Int, shortSide: Int) =
+        (normal * maxSearchPercent / 100).roundToInt().coerceAtMost(shortSide / 3)
+}

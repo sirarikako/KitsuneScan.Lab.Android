@@ -73,4 +73,17 @@ class LabPreprocessingKeyTest {
         val shadowOnly = config.copy(border = config.border.copy(removeBorder = false))
         assertEquals(shadowOnly.preprocessingKey(), edited.copy(border = edited.border.copy(removeBorder = false)).preprocessingKey())
     }
+
+    @Test
+    fun boundaryAndNoiseCacheKeysReflectEffectiveOptions() {
+        val defaults = LabConfig()
+        assertNotEquals(defaults.preprocessingKey(), defaults.copy(border = defaults.border.copy(
+            boundary = defaults.border.boundary.copy(maxSearchPercent = 6.0))).preprocessingKey())
+        val legacy = defaults.copy(border = defaults.border.copy(boundary = defaults.border.boundary.copy(enabled = false)))
+        assertEquals(legacy.preprocessingKey(), legacy.copy(border = legacy.border.copy(
+            boundary = legacy.border.boundary.copy(maxSearchPercent = 6.0, cleanupResidual = false))).preprocessingKey())
+        val disabled = defaults.copy(border = defaults.border.copy(removeBorder = false, compensateShadow = false))
+        assertNotEquals(disabled.preprocessingKey(), disabled.copy(border = disabled.border.copy(
+            boundary = disabled.border.boundary.copy(diagnoseNoise = true))).preprocessingKey())
+    }
 }

@@ -327,8 +327,30 @@ private fun BorderCleanupControls(c: LabConfig, enabled: Boolean, vm: LabViewMod
             update { it.copy(strength = v) }
         }
         Toggle("边缘阴影补偿", options.compensateShadow, enabled) { v -> update { it.copy(compensateShadow = v) } }
+        if (options.removeBorder) {
+            Toggle("动态纸张边界检测", options.boundary.enabled, enabled) { v ->
+                update { it.copy(boundary = it.boundary.copy(enabled = v)) }
+            }
+            if (options.boundary.enabled) {
+                Toggle("边缘浅色残留净化", options.boundary.cleanupResidual, enabled) { v ->
+                    update { it.copy(boundary = it.boundary.copy(cleanupResidual = v)) }
+                }
+            }
+        }
+        Toggle("边缘杂质诊断（实验）", options.boundary.diagnoseNoise, enabled) { v ->
+            update { it.copy(boundary = it.boundary.copy(diagnoseNoise = v)) }
+        }
         if (options.enabled) Group("高级参数", "${options.searchPercent}% · ${options.transitionPixels} px", false) {
-            EnhancementSlider("边缘检测范围", (options.searchPercent * 100).roundToInt(), 50..500 step 5,
+            if ((options.removeBorder && options.boundary.enabled) || options.boundary.diagnoseNoise) {
+                EnhancementSlider("动态最大搜索范围", (options.boundary.maxSearchPercent * 100).roundToInt(),
+                    200..800 step 10, enabled, "%", decimal = true) { v ->
+                    update { it.copy(boundary = it.boundary.copy(maxSearchPercent = v / 100.0)) }
+                }
+            }
+            Toggle("旧版连通检测", options.boundary.connected, enabled && options.removeBorder) { v ->
+                update { it.copy(boundary = it.boundary.copy(connected = v)) }
+            }
+            EnhancementSlider("旧版边缘检测范围", (options.searchPercent * 100).roundToInt(), 50..500 step 5,
                 enabled, "%", decimal = true) { v -> update { it.copy(searchPercent = v / 100.0) } }
             EnhancementSlider("黑边亮度阈值", options.darkThreshold, 30..200, enabled && options.removeBorder) { v ->
                 update { it.copy(darkThreshold = v) }

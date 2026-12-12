@@ -15,7 +15,8 @@ import java.util.concurrent.CancellationException
 class BorderProfileRegressionTest {
     private val white = Color.rgb(250, 250, 250)
     private val ink = Color.rgb(22, 22, 22)
-    private val options = BorderCleanupOptions(compensateShadow = false)
+    // This suite asserts the V2 reference path and its per-detector attribution.
+    private val options = BorderCleanupOptions(compensateShadow = false, boundary = PaperBoundaryOptions(enabled = false))
 
     @Test fun pairedWhitePaperAdmitsWarmAndUnderexposedPagesIndependentlyOfShadow() {
         for (paper in listOf(Color.rgb(210, 178, 155), Color.rgb(173, 130, 105))) {

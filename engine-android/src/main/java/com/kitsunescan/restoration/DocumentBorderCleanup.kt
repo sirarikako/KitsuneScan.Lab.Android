@@ -10,6 +10,13 @@ import kotlin.math.roundToInt
 
 @ExperimentalRestorationApi
 enum class BorderImage(val fileName: String, val meaning: String) {
+    PAPER_BOUNDARY("paper_boundary_overlay.png", "base_dynamic_paper_boundary_green_yellow_red_cyan"),
+    PAPER_CONFIDENCE("paper_boundary_confidence.png", "base_dynamic_boundary_confidence_scaled_to_255"),
+    EXTERIOR("exterior_background_mask.png", "base_confirmed_exterior_before_replacement"),
+    CONTENT_PROTECTION("content_protection_mask.png", "base_dynamic_ink_and_paper_safety_veto"),
+    RESIDUAL("edge_residual_cleanup_mask.png", "base_changes_from_light_residual_cleanup"),
+    NOISE_CANDIDATE("edge_noise_candidate_mask.png", "base_experimental_noise_candidates"),
+    NOISE_REMOVED("edge_noise_removed_mask.png", "base_experimental_noise_changes"),
     BEFORE("enhanced_before_border_cleanup.png", "base_before_edge_shadow_and_border_cleanup"),
     CANDIDATE("border_candidate_mask.png", "base_union_of_connected_and_profile_candidates"),
     CONNECTED("border_connected_candidate_mask.png", "base_connected_candidates"),
@@ -41,7 +48,13 @@ data class BorderSideReport(
     val profileRejections: Map<String, Int> = emptyMap(),
     val connectedRejections: Map<String, Int> = emptyMap(),
     val meanOriginalProfileLuma: Double? = null,
-    val meanCurrentProfileLuma: Double? = null
+    val meanCurrentProfileLuma: Double? = null,
+    val boundarySearchDepth: Int? = null,
+    val boundaryLength: Int = 0,
+    val minimumBoundaryWidth: Int? = null,
+    val maximumBoundaryWidth: Int? = null,
+    val meanBoundaryWidth: Double? = null,
+    val boundaryRejections: Map<String, Int> = emptyMap()
 )
 
 @ExperimentalRestorationApi
@@ -72,7 +85,14 @@ data class BorderCleanupReport(
     val rejected: Int = 0,
     val paperAnalysisMs: Long? = null,
     val edgeAnalysisMs: Long? = null,
-    val profileDarkThreshold: Int? = null
+    val profileDarkThreshold: Int? = null,
+    val exteriorPixels: Int = 0,
+    val exteriorRemoved: Int = 0,
+    val residualRemoved: Int = 0,
+    val contentProtected: Int = 0,
+    val noiseCandidates: Int = 0,
+    val boundaryMs: Long? = null,
+    val shadowPaperSource: String? = null
 ) {
     val processingMs get() = analysisMs + (shadowMs ?: 0) + (cleanupMs ?: 0)
 }
@@ -121,6 +141,7 @@ private class DocumentBorderCleanup(
     private var nativeBytes = 0L
     private var diagnosticsMs = 0L
     private var output: Bitmap? = null
+    private var boundaryMs = 0L
 
     private fun checkpoint() {
         if (cancelled()) throw CancellationException("边缘清理已取消")
@@ -148,15 +169,21 @@ private class DocumentBorderCleanup(
         val rawBorder = legacyPaper ?: pairedPaper
         val borderPaper = if (legacyPaper != null) targetNeutral else enhancedPaper.whitePaper
         val canRemove = options.removeBorder && rawBorder != null && borderPaper != null
-        val canShadow = options.compensateShadow && legacyPaper != null && targetNeutral != null
+        val canTrace = rawBorder != null && borderPaper != null &&
+            ((canRemove && options.boundary.enabled) || options.boundary.diagnoseNoise)
+        val activeBoundary = canRemove && options.boundary.enabled
+        val whiteOutput = source !== original && enhancedPaper.whitePaper != null
+        val shadowPaper = legacyPaper ?: pairedPaper.takeIf { options.boundary.enabled }
+        val canShadow = options.compensateShadow && shadowPaper != null && targetNeutral != null
         val threshold = minOf(options.darkThreshold, (rawBorder?.luma ?: 255) - options.strength.minimumPaperGap)
         val paperMs = elapsed(start)
         val edgeStart = SystemClock.elapsedRealtime()
-        val sides = if (canRemove || canShadow) Side.entries.map { side ->
+        val sides = if (canRemove || canShadow || canTrace) Side.entries.map { side ->
             val tangent = if (side.horizontal) width else height
             val depth = minOf(options.searchDepth(if (side.horizontal) height else width), shortSide / 3)
             analyzeSide(side, tangent, depth, threshold, rawBorder, borderPaper, canRemove,
-                legacyPaper.takeIf { canShadow }, targetNeutral.takeIf { canShadow })
+                shadowPaper.takeIf { canShadow }, targetNeutral.takeIf { canShadow },
+                canTrace, whiteOutput)
         } else emptyList()
         val edgeMs = elapsed(edgeStart)
         val analysisMs = elapsed(start)
@@ -167,20 +194,28 @@ private class DocumentBorderCleanup(
         var profileCandidates = 0
         var connectedRemoved = 0
         var profileRemoved = 0
+        var exteriorPixels = 0
+        var exteriorRemoved = 0
+        var residualRemoved = 0
+        var contentProtected = 0
+        var noiseCandidates = 0
         var shadows = 0
         var removed = 0
         var shadowMs: Long? = null
         var cleanupMs: Long? = null
-        val hasCandidate = sides.any { it.rays?.depth?.any { n -> n > 0 } == true || it.profile?.any { p -> p != null } == true }
+        val hasCandidate = sides.any { it.rays?.depth?.any { n -> n > 0 } == true ||
+            it.profile?.any { p -> p != null } == true ||
+            it.boundary?.observed?.any { n -> n > 0 } == true }
         val captureMasks = canRemove && (raster != null || diagnostic != null)
         val masks = if (captureMasks) newBandPixels(sides) else null
+        val boundaryMasks = if (canTrace && (raster != null || diagnostic != null)) newBandPixels(sides) else null
         val hasShadow = sides.any { it.shadow?.windows?.any { window -> window != null } == true }
         try {
             if (hasCandidate || hasShadow) emit(BorderImage.BEFORE, source)
             if (hasShadow) {
                 progress("正在补偿边缘阴影…")
                 val startShadow = SystemClock.elapsedRealtime()
-                editBands(sides, diagnostic != null) { x, y, pixel ->
+                editBands(sides, diagnostic != null, includeBoundary = false) { x, y, pixel ->
                     val gain = shadowGain(sides, x, y, pixel)
                     val adjusted = multiplyRgb(pixel, gain)
                     if (adjusted != pixel) shadows++
@@ -204,27 +239,55 @@ private class DocumentBorderCleanup(
                 // the same inputs even when the shadow pass already owns an output copy.
                 editBands(sides, diagnostic != null) { x, y, pixel ->
                     var flags = borderStatus(sides, x, y)
-                    if (flags == 0) pixel else {
+                    val dynamic = paperStatus(sides, x, y)
+                    val exterior = dynamic and PAPER_OUTSIDE != 0
+                    val residual = dynamic and PAPER_RESIDUAL != 0
+                    val protect = activeBoundary && (dynamic and PAPER_INK != 0 ||
+                        (dynamic and PAPER_PAGE != 0 && flags and ACCEPTED != 0 && !exterior && !residual))
+                    val owned = activeBoundary && (exterior || residual) && !protect
+                    val legacyCandidate = flags and (CONNECTED or PROFILE) != 0
+                    if (dynamic and PAPER_NOISE != 0) noiseCandidates++
+                    if (protect) contentProtected++
+                    if (owned && exterior) exteriorPixels++
+                    if (legacyCandidate) {
                         candidates++
                         if (flags and CONNECTED != 0) connectedCandidates++
                         if (flags and PROFILE != 0) profileCandidates++
-                        if (flags and ACCEPTED != 0 && chroma(pixel) >= (if (options.protectColor) 24 else 42) &&
+                        if (!owned && flags and ACCEPTED != 0 && chroma(pixel) >= (if (options.protectColor) 24 else 42) &&
                             !(flags and PROFILE_ACCEPTED != 0 && flags and CONNECTED_ACCEPTED == 0 && isWarmExterior(pixel)))
                             flags = flags or PROTECTED
+                        if (protect) flags = flags or PROTECTED
+                        if (owned) flags = flags and PROTECTED.inv()
                         if (flags and PROTECTED != 0) protected++
-                        val adjusted = cleanedPixel(sides, x, y, pixel, flags, threshold, checkNotNull(borderPaper).rgb)
-                        if (adjusted != pixel) {
-                            flags = flags or REMOVED
-                            removed++
-                            if (flags and CONNECTED_ACCEPTED != 0) connectedRemoved++ else profileRemoved++
-                        }
-                        if (flags and ACCEPTED == 0 || flags and PROTECTED != 0) {
-                            flags = flags or REJECTED
-                            rejected++
-                        }
-                        masks?.set(x, y, flags)
-                        adjusted
                     }
+                    var extra = if (protect) PAPER_INK else 0
+                    if (dynamic and PAPER_NOISE != 0) extra = extra or PAPER_NOISE
+                    if (owned && exterior) extra = extra or PAPER_OUTSIDE
+                    val adjusted = when {
+                        owned -> if (whiteOutput) -1 else checkNotNull(borderPaper).rgb
+                        protect || !legacyCandidate -> pixel
+                        else -> cleanedPixel(sides, x, y, pixel, flags, threshold, checkNotNull(borderPaper).rgb)
+                    }
+                    if (adjusted != pixel) {
+                        flags = flags or REMOVED
+                        removed++
+                        when {
+                            owned && exterior -> exteriorRemoved++
+                            owned && residual -> {
+                                residualRemoved++
+                                extra = extra or PAPER_RESIDUAL
+                            }
+                            flags and CONNECTED_ACCEPTED != 0 -> connectedRemoved++
+                            else -> profileRemoved++
+                        }
+                    }
+                    if (legacyCandidate && !owned && (flags and ACCEPTED == 0 || flags and PROTECTED != 0)) {
+                        flags = flags or REJECTED
+                        rejected++
+                    }
+                    if (flags != 0) masks?.set(x, y, flags)
+                    if (extra != 0) boundaryMasks?.set(x, y, extra)
+                    adjusted
                 }
                 cleanupMs = elapsed(startCleanup)
             }
@@ -239,6 +302,18 @@ private class DocumentBorderCleanup(
                     if (profileCandidates > 0) emitProfiles(sides)
                 }
             }
+            if (boundaryMasks != null) {
+                if (canRemove && options.boundary.enabled) {
+                    emitMask(BorderImage.EXTERIOR, boundaryMasks, PAPER_OUTSIDE)
+                    emitMask(BorderImage.CONTENT_PROTECTION, boundaryMasks, PAPER_INK)
+                    if (options.boundary.cleanupResidual && whiteOutput) emitMask(BorderImage.RESIDUAL, boundaryMasks, PAPER_RESIDUAL)
+                    emitBoundary(sides, boundaryMasks)
+                }
+                if (options.boundary.diagnoseNoise) {
+                    emitMask(BorderImage.NOISE_CANDIDATE, boundaryMasks, PAPER_NOISE)
+                    emitMask(BorderImage.NOISE_REMOVED, boundaryMasks, 0)
+                }
+            }
             if (hasCandidate || hasShadow) emit(BorderImage.AFTER, output ?: source)
             checkpoint()
             return BorderCleanupResult(output ?: source, BorderCleanupReport(rawBorder?.luma,
@@ -248,13 +323,13 @@ private class DocumentBorderCleanup(
                     !options.removeBorder -> "disabled"
                     rawBorder == null -> "unreliable_light_paper"
                     borderPaper == null -> "unreliable_enhanced_paper"
-                    candidates == 0 -> "no_border_candidates"
+                    candidates == 0 && exteriorPixels == 0 -> "no_border_candidates"
                     removed == 0 -> "no_safe_border_change"
                     else -> null
                 },
                 when {
                     !options.compensateShadow -> "disabled"
-                    legacyPaper == null -> "unreliable_original_shadow_paper"
+                    shadowPaper == null -> "unreliable_original_shadow_paper"
                     targetNeutral == null -> "unreliable_enhanced_shadow_paper"
                     shadows == 0 -> "no_reliable_shadow_gain"
                     else -> null
@@ -264,7 +339,10 @@ private class DocumentBorderCleanup(
                 if (!canRemove) null else if (legacyPaper != null) "neutral_light" else "paired_enhanced_white",
                 connectedCandidates, profileCandidates, connectedRemoved, profileRemoved, rejected, paperMs, edgeMs,
                 borderPaper?.takeIf { canRemove && options.profile.enabled }
-                    ?.let { options.profile.darkCutoff(options, it.luma) }))
+                    ?.let { options.profile.darkCutoff(options, it.luma) },
+                exteriorPixels, exteriorRemoved, residualRemoved, contentProtected, noiseCandidates,
+                boundaryMs.takeIf { canTrace },
+                if (!canShadow) null else if (legacyPaper != null) "neutral_light" else "paired_enhanced_white"))
         } catch (failure: Throwable) {
             output?.recycle()
             throw failure
@@ -279,14 +357,17 @@ private class DocumentBorderCleanup(
     private fun analyzeSide(
         side: Side, tangent: Int, depth: Int, threshold: Int,
         rawBorder: BorderPaper?, borderPaper: BorderPaper?, canRemove: Boolean,
-        shadowPaper: BorderPaper?, shadowTarget: BorderPaper?
+        shadowPaper: BorderPaper?, shadowTarget: BorderPaper?, canTrace: Boolean, whiteOutput: Boolean
     ): EdgeAnalysis {
         checkpoint()
-        if (depth == 0) return EdgeAnalysis(side, depth, null, null, null, null)
         val normal = if (side.horizontal) height else width
-        val probe = minOf(normal, depth + maxOf(4, depth / 3, transition))
+        val boundaryDepth = if (canTrace) options.boundary.depth(normal, shortSide) else 0
+        val workDepth = maxOf(depth, boundaryDepth)
+        if (workDepth == 0) return EdgeAnalysis(side, depth, null, null, null, null, null)
+        val legacyProbe = minOf(normal, depth + maxOf(4, depth / 3, transition))
+        val probe = if (canTrace) maxOf(legacyProbe, minOf(normal, boundaryDepth + 18)) else legacyProbe
         val pixels = readStrip(original, side, tangent, probe)
-        val rays = if (canRemove) {
+        val rays = if (canRemove && options.boundary.connected) {
             val paper = checkNotNull(rawBorder).luma
             val lengths = IntArray(tangent)
             val flat = BooleanArray(tangent)
@@ -311,8 +392,8 @@ private class DocumentBorderCleanup(
                 flat[t] = hi - lo <= if (options.protectStrokes) 45 else 55
                 // Sample just past the dark run for a light transition. Deep runs without a
                 // transition may be photographs or content crossing the search limit.
-                val inner0 = pixels[t, minOf(d + stride - 1, probe - 1)]
-                val inner1 = pixels[t, minOf(d + stride * 2 - 1, probe - 1)]
+                val inner0 = pixels[t, minOf(d + stride - 1, legacyProbe - 1)]
+                val inner1 = pixels[t, minOf(d + stride * 2 - 1, legacyProbe - 1)]
                 unsupported[t] = luma(inner0) < maxOf(145, paper - 48) ||
                     luma(inner1) < maxOf(145, paper - 48)
             }
@@ -322,14 +403,21 @@ private class DocumentBorderCleanup(
         val enhanced by lazy(LazyThreadSafetyMode.NONE) {
             if (source === original) pixels else readStrip(source, side, tangent, probe)
         }
-        val profile = if (canRemove && options.profile.enabled)
-            traceBorderProfile(tangent, depth, probe, maxOf(5, options.minimumBorderWidth(shortSide)),
+        val boundary = if (boundaryDepth > 0) {
+            val started = SystemClock.elapsedRealtime()
+            detectPaperBoundary(tangent, boundaryDepth, depth, probe, shortSide, checkNotNull(rawBorder),
+                checkNotNull(borderPaper), whiteOutput, options, pixels::get, enhanced::get, ::checkpoint).also {
+                boundaryMs += elapsed(started)
+            }
+        } else null
+        val profile = if (canRemove && options.profile.enabled && depth > 0)
+            traceBorderProfile(tangent, depth, legacyProbe, maxOf(5, options.minimumBorderWidth(shortSide)),
                 checkNotNull(rawBorder), checkNotNull(borderPaper),
                 options, pixels::get, enhanced::get, ::checkpoint) else null
         val shadow = if (shadowPaper != null && shadowTarget != null && depth >= 5) {
-            val before = shadowProfiles(pixels, tangent, depth, shadowPaper.luma)
+            val before = shadowProfiles(pixels, tangent, depth, shadowPaper)
             if (before.any { it != null } && source !== original) {
-                val after = shadowProfiles(enhanced, tangent, depth, shadowTarget.luma)
+                val after = shadowProfiles(enhanced, tangent, depth, shadowTarget)
                 ShadowProfiles(Array(before.size) { i -> after[i].takeIf { before[i] != null } }, tangent, depth)
             } else ShadowProfiles(before, tangent, depth)
         } else null
@@ -337,10 +425,13 @@ private class DocumentBorderCleanup(
             val limit = if (options.protectColor) 24 else 42
             Array(depth) { d ->
                 checkpoint()
-                BooleanArray(tangent) { t -> chroma(pixels[t, d]) >= limit }
+                BooleanArray(tangent) { t ->
+                    if (options.boundary.enabled) castDifference(pixels[t, d], checkNotNull(shadowPaper).rgb) >= limit
+                    else chroma(pixels[t, d]) >= limit
+                }
             }
         } else null
-        return EdgeAnalysis(side, depth, rays, profile, shadow, originalColor)
+        return EdgeAnalysis(side, depth, rays, profile, shadow, originalColor, boundary)
     }
 
     private fun readStrip(bitmap: Bitmap, side: Side, tangent: Int, depth: Int): Strip {
@@ -354,9 +445,9 @@ private class DocumentBorderCleanup(
     }
 
     /** Visit each pixel in the union of the four search bands exactly once. */
-    private inline fun bands(sides: List<EdgeAnalysis>, visit: (Int, Int, Int) -> Unit) {
-        val across = sides[Side.LEFT.ordinal].depth
-        val down = sides[Side.TOP.ordinal].depth
+    private inline fun bands(sides: List<EdgeAnalysis>, includeBoundary: Boolean, visit: (Int, Int, Int) -> Unit) {
+        val across = maxOf(sides[Side.LEFT.ordinal].activeDepth(includeBoundary), sides[Side.RIGHT.ordinal].activeDepth(includeBoundary))
+        val down = maxOf(sides[Side.TOP.ordinal].activeDepth(includeBoundary), sides[Side.BOTTOM.ordinal].activeDepth(includeBoundary))
         for (y in 0 until height) {
             checkpoint()
             if (y < down || y >= height - down) visit(y, 0, width)
@@ -370,10 +461,11 @@ private class DocumentBorderCleanup(
     private inline fun editBands(
         sides: List<EdgeAnalysis>,
         measure: Boolean,
+        includeBoundary: Boolean = true,
         pixel: (Int, Int, Int) -> Int
     ) {
         val row = IntArray(width)
-        bands(sides) { y, left, length ->
+        bands(sides, includeBoundary) { y, left, length ->
             val current = output ?: source
             current.getPixels(row, 0, length, left, y, length, 1)
             var changed = false
@@ -406,7 +498,7 @@ private class DocumentBorderCleanup(
         val start = SystemClock.elapsedRealtime()
         val map = newBandPixels(sides)
         val row = IntArray(width)
-        bands(sides) { y, left, length ->
+        bands(sides, includeBoundary = false) { y, left, length ->
             if (readSource) source.getPixels(row, 0, length, left, y, length, 1)
             for (i in 0 until length) map[left + i, y] = value(left + i, y, row[i])
         }
@@ -425,7 +517,7 @@ private class DocumentBorderCleanup(
     }
 
     private fun newBandPixels(sides: List<EdgeAnalysis>) =
-        BorderBandPixels(width, height, sides[Side.LEFT.ordinal].depth, sides[Side.TOP.ordinal].depth)
+        BorderBandPixels(width, height, sides[Side.LEFT.ordinal].workDepth, sides[Side.TOP.ordinal].workDepth)
 
     private fun emitMask(kind: BorderImage, map: BorderBandPixels, flag: Int) =
         emitRaster(kind, map.raster { bits -> borderGray(if (bits and flag != 0) 255 else 0) })
@@ -478,6 +570,59 @@ private class DocumentBorderCleanup(
             }
         })
         emitRaster(BorderImage.PROFILE_CONFIDENCE, confidence.raster(::borderGray))
+    }
+
+    private fun paperStatus(sides: List<EdgeAnalysis>, x: Int, y: Int): Int {
+        var status = 0
+        var corner = 0
+        for (edge in sides) {
+            val boundary = edge.boundary ?: continue
+            val d = edge.side.distance(x, y, width, height)
+            if (d >= boundary.affectedDepth) continue
+            val t = if (edge.side.horizontal) x else y
+            val flags = boundary.pixel(t, d)
+            if (flags and PaperEdgePixel.CORNER_SUPPORT != 0) corner++
+            status = status or flags
+        }
+        if (corner >= 2) status = status or PAPER_OUTSIDE
+        return status
+    }
+
+    private fun emitBoundary(sides: List<EdgeAnalysis>, mask: BorderBandPixels) {
+        val started = SystemClock.elapsedRealtime()
+        val outline = newBandPixels(sides)
+        val confidence = newBandPixels(sides)
+        for (edge in sides) {
+            val boundary = edge.boundary ?: continue
+            for ((t, end) in boundary.observed.withIndex()) {
+                if (t % 64 == 0) checkpoint()
+                if (end == 0) continue
+                val d = end - 1
+                val x = when (edge.side) {
+                    Side.LEFT -> d
+                    Side.RIGHT -> width - 1 - d
+                    else -> t
+                }
+                val y = when (edge.side) {
+                    Side.TOP -> d
+                    Side.BOTTOM -> height - 1 - d
+                    else -> t
+                }
+                outline[x, y] = if (boundary.accepted[t] > 0) 2 else 1
+                confidence[x, y] = boundary.confidence[t] * 255 / 100
+            }
+        }
+        diagnosticsMs += elapsed(started)
+        emitRaster(BorderImage.PAPER_BOUNDARY, outline.rasterWith(mask) { line, flags ->
+            when {
+                flags and PAPER_INK != 0 -> 0xffff3030.toInt()
+                line == 2 -> 0xff28dd65.toInt()
+                line == 1 -> 0xffffda35.toInt()
+                flags and PAPER_OUTSIDE != 0 -> 0xa000d8df.toInt()
+                else -> 0
+            }
+        })
+        emitRaster(BorderImage.PAPER_CONFIDENCE, confidence.raster(::borderGray))
     }
 
     private fun borderStatus(sides: List<EdgeAnalysis>, x: Int, y: Int): Int {
@@ -569,6 +714,8 @@ private class DocumentBorderCleanup(
     }
 
     private fun shadowGain(sides: List<EdgeAnalysis>, x: Int, y: Int, pixel: Int): Double {
+        if (options.removeBorder && options.boundary.enabled && paperStatus(sides, x, y) and
+            (PAPER_OUTSIDE or PAPER_INK) != 0) return 1.0
         if (borderStatus(sides, x, y) and (CONNECTED or PROFILE_ACCEPTED) != 0 || chroma(pixel) >= if (options.protectColor) 24 else 42) return 1.0
         val level = luma(pixel)
         var gain = 1.0
@@ -591,9 +738,14 @@ private class DocumentBorderCleanup(
 
     private data class EdgeAnalysis(
         val side: Side, val depth: Int, val rays: BorderRays?, val profile: Array<ProfileRay?>?,
-        val shadow: ShadowProfiles?, val originalColor: Array<BooleanArray>?
+        val shadow: ShadowProfiles?, val originalColor: Array<BooleanArray>?, val boundary: PaperBoundary?
     ) {
+        val workDepth get() = maxOf(boundary?.depth ?: 0, depth)
+        fun activeDepth(includeBoundary: Boolean) =
+            if (includeBoundary) maxOf(depth, boundary?.affectedDepth ?: 0) else depth
+
         fun report(): BorderSideReport {
+            val widths = boundary?.accepted?.filter { it > 0 }.orEmpty()
             val traced = profile?.filterNotNull().orEmpty()
             val accepted = traced.filter { it.accepted }
             return BorderSideReport(side.name.lowercase(java.util.Locale.ROOT), depth,
@@ -605,7 +757,9 @@ private class DocumentBorderCleanup(
                 traced.mapNotNull { it.rejection?.name }.groupingBy { it }.eachCount(),
                 rays?.rejections.orEmpty(),
                 traced.takeIf { it.isNotEmpty() }?.map { it.rawLevel }?.average(),
-                traced.takeIf { it.isNotEmpty() }?.map { it.level }?.average())
+                traced.takeIf { it.isNotEmpty() }?.map { it.level }?.average(),
+                boundary?.depth, widths.size, widths.minOrNull(), widths.maxOrNull(),
+                widths.takeIf { it.isNotEmpty() }?.average(), boundary?.rejection.orEmpty())
         }
     }
 
@@ -657,7 +811,7 @@ private class DocumentBorderCleanup(
         }
     }
 
-    private fun shadowProfiles(pixels: Strip, length: Int, depth: Int, paper: Int): Array<IntArray?> {
+    private fun shadowProfiles(pixels: Strip, length: Int, depth: Int, paper: BorderPaper): Array<IntArray?> {
         val count = (length / 32).coerceIn(1, 48)
         val histogram = IntArray(256)
         return Array(count) { window ->
@@ -674,7 +828,7 @@ private class DocumentBorderCleanup(
                 var total = 0
                 for (t in a until b step step) {
                     val p = pixels[t, d]
-                    if (chroma(p) <= 32) {
+                    if (if (options.boundary.enabled) castDifference(p, paper.rgb) <= 29 else chroma(p) <= 32) {
                         histogram[luma(p)]++
                         neutral++
                     }
@@ -688,7 +842,7 @@ private class DocumentBorderCleanup(
                 }
                 levels[k] = p75
             }
-            if (reliable && isSmoothShadow(levels, paper)) levels else null
+            if (reliable && isSmoothShadow(levels, paper.luma)) levels else null
         }
     }
 
@@ -711,6 +865,11 @@ private class DocumentBorderCleanup(
         const val ACCEPTED = CONNECTED_ACCEPTED or PROFILE_ACCEPTED
         const val REMOVED = 32
         const val REJECTED = 64
+        const val PAPER_OUTSIDE = PaperEdgePixel.OUTSIDE
+        const val PAPER_RESIDUAL = PaperEdgePixel.RESIDUAL
+        const val PAPER_INK = PaperEdgePixel.INK
+        const val PAPER_NOISE = PaperEdgePixel.NOISE
+        const val PAPER_PAGE = PaperEdgePixel.PAGE
         const val SHADOW_STEPS = 10
         const val MAX_GAIN = 1.40
     }
@@ -724,7 +883,7 @@ internal fun chroma(pixel: Int): Int {
     val b = pixel and 255
     return maxOf(r, g, b) - minOf(r, g, b)
 }
-private fun rgb(r: Int, g: Int, b: Int) = 0xff000000.toInt() or (r shl 16) or (g shl 8) or b
+internal fun rgb(r: Int, g: Int, b: Int) = 0xff000000.toInt() or (r shl 16) or (g shl 8) or b
 internal fun averageRgb(pixels: List<Int>): Int {
     fun channel(shift: Int) = (pixels.sumOf { (it shr shift) and 255 }.toDouble() / pixels.size).roundToInt()
     return rgb(channel(16), channel(8), channel(0))

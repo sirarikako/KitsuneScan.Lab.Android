@@ -13,6 +13,8 @@ import com.kitsunescan.restoration.BorderCleanupReport
 import com.kitsunescan.restoration.BorderCleanupResult
 import com.kitsunescan.restoration.BorderCleanupStrength
 import com.kitsunescan.restoration.BorderImage
+import com.kitsunescan.restoration.PaperBoundaryOptions
+import com.kitsunescan.restoration.PaperBoundaryPolicy
 import com.kitsunescan.restoration.cleanDocumentEdgesWithRasters
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,10 +26,17 @@ internal fun BorderCleanupOptions.activeKey(): BorderCleanupOptions {
         searchPercent = if (enabled) searchPercent else defaults.searchPercent,
         transitionPixels = if (enabled) transitionPixels else defaults.transitionPixels,
         protectColor = if (enabled) protectColor else defaults.protectColor,
-        strength = if (removeBorder) strength else defaults.strength,
+        strength = if (removeBorder || boundary.diagnoseNoise) strength else defaults.strength,
         darkThreshold = if (removeBorder) darkThreshold else defaults.darkThreshold,
         protectStrokes = if (removeBorder) protectStrokes else defaults.protectStrokes,
-        profile = if (removeBorder && profile.enabled) profile else defaults.profile.copy(enabled = false)
+        profile = if (removeBorder && profile.enabled) profile else defaults.profile.copy(enabled = false),
+        boundary = boundary.copy(
+            enabled = (removeBorder || compensateShadow) && boundary.enabled,
+            maxSearchPercent = if (removeBorder && boundary.enabled || boundary.diagnoseNoise) boundary.maxSearchPercent
+                else defaults.boundary.maxSearchPercent,
+            cleanupResidual = removeBorder && boundary.enabled && boundary.cleanupResidual,
+            connected = removeBorder && boundary.connected
+        )
     )
 }
 
@@ -40,6 +49,9 @@ internal fun BorderCleanupOptions.toJson() = JSONObject()
     .put("transition_pixels_at_1000_short_edge", transitionPixels)
     .put("protect_strokes", protectStrokes)
     .put("protect_color", protectColor)
+    .put("paper_boundary", JSONObject().put("enabled", boundary.enabled)
+        .put("max_search_percent", boundary.maxSearchPercent).put("cleanup_residual", boundary.cleanupResidual)
+        .put("diagnose_noise", boundary.diagnoseNoise).put("connected", boundary.connected))
     .put("profile", JSONObject().put("enabled", profile.enabled).put("adaptive_luma", profile.adaptiveLuma)
         .put("max_gap", profile.maxGap).put("max_inset", profile.maxInset)
         .put("smoothing_radius", profile.smoothingRadius)
@@ -57,7 +69,8 @@ internal fun JSONObject.readBorderCleanup(): BorderCleanupOptions {
             .takeIf { it in 1..10 } ?: defaults.transitionPixels,
         protectStrokes = optBoolean("protect_strokes", defaults.protectStrokes),
         protectColor = optBoolean("protect_color", defaults.protectColor),
-        profile = optJSONObject("profile")?.readProfile(defaults.profile) ?: defaults.profile
+        profile = optJSONObject("profile")?.readProfile(defaults.profile) ?: defaults.profile,
+        boundary = optJSONObject("paper_boundary")?.readBoundary(defaults.boundary) ?: defaults.boundary
     )
 }
 
@@ -70,6 +83,15 @@ private fun JSONObject.readProfile(defaults: BorderProfileOptions) = BorderProfi
     minimumConfidence = optInt("minimum_confidence", -1).takeIf { it in 55..95 }
 )
 
+private fun JSONObject.readBoundary(defaults: PaperBoundaryOptions) = PaperBoundaryOptions(
+    enabled = optBoolean("enabled", defaults.enabled),
+    maxSearchPercent = optDouble("max_search_percent", defaults.maxSearchPercent)
+        .takeIf { it in 2.0..8.0 } ?: defaults.maxSearchPercent,
+    cleanupResidual = optBoolean("cleanup_residual", defaults.cleanupResidual),
+    diagnoseNoise = optBoolean("diagnose_noise", defaults.diagnoseNoise),
+    connected = optBoolean("connected", defaults.connected)
+)
+
 private fun BorderPaperReport.toJson() = JSONObject()
     .put("luma", luma ?: JSONObject.NULL).put("chroma", chroma ?: JSONObject.NULL)
     .put("coverage", coverage).put("neutral_coverage", neutralCoverage)
@@ -78,7 +100,24 @@ private fun BorderPaperReport.toJson() = JSONObject()
 internal fun BorderCleanupOptions.runJson(report: BorderCleanupReport?, width: Int, height: Int): JSONObject =
     toJson().apply {
         val area = width.toDouble() * height
-        put("algorithm_version", 2)
+        put("algorithm_version", 3)
+        put("boundary_analysis_ms", report?.boundaryMs ?: JSONObject.NULL)
+        put("shadow_paper_source", report?.shadowPaperSource ?: JSONObject.NULL)
+        put("exterior_pixels", report?.exteriorPixels ?: 0)
+        put("exterior_removed_pixels", report?.exteriorRemoved ?: 0)
+        put("residual_removed_pixels", report?.residualRemoved ?: 0)
+        put("content_protection_pixels", report?.contentProtected ?: 0)
+        put("noise_candidate_pixels", report?.noiseCandidates ?: 0)
+        put("noise_removed_pixels", 0)
+        if (report?.boundaryMs != null) {
+            val policy = PaperBoundaryPolicy.of(minOf(width, height), strength)
+            put("effective_paper_boundary", JSONObject()
+                .put("window", policy.window).put("leading", policy.leading).put("paper_run", policy.paperRun)
+                .put("tolerance", policy.tolerance).put("support_percent", policy.support)
+                .put("contact_percent", policy.contact).put("minimum_length_fraction", policy.minimumFraction)
+                .put("minimum_confidence", policy.minimumConfidence).put("bridge", policy.bridge)
+                .put("residual", if (boundary.cleanupResidual) policy.residual else 0))
+        }
         put("original_paper", report?.originalPaper?.toJson() ?: JSONObject.NULL)
         put("enhanced_paper", report?.enhancedPaper?.toJson() ?: JSONObject.NULL)
         put("paired_paper_coverage", report?.pairedPaperCoverage ?: JSONObject.NULL)
@@ -134,6 +173,12 @@ internal fun BorderCleanupOptions.runJson(report: BorderCleanupReport?, width: I
                 .put("mean_profile_width", side.meanProfileWidth ?: JSONObject.NULL)
                 .put("mean_original_profile_luma", side.meanOriginalProfileLuma ?: JSONObject.NULL)
                 .put("mean_current_profile_luma", side.meanCurrentProfileLuma ?: JSONObject.NULL)
+                .put("boundary_search_depth", side.boundarySearchDepth ?: JSONObject.NULL)
+                .put("boundary_length", side.boundaryLength)
+                .put("minimum_boundary_width", side.minimumBoundaryWidth ?: JSONObject.NULL)
+                .put("maximum_boundary_width", side.maximumBoundaryWidth ?: JSONObject.NULL)
+                .put("mean_boundary_width", side.meanBoundaryWidth ?: JSONObject.NULL)
+                .put("boundary_rejections", JSONObject(side.boundaryRejections))
                 .put("profile_rejected_rays", JSONObject(side.profileRejections))
                 .put("connected_rejected_rays", JSONObject(side.connectedRejections))
         }))

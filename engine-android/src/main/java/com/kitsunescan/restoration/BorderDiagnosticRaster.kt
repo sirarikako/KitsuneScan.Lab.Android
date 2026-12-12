@@ -62,6 +62,12 @@ internal class BorderBandPixels(val width: Int, val height: Int, val across: Int
         data[index(x, y)] = value.toByte()
     }
 
+    fun rasterWith(other: BorderBandPixels, shade: (Int, Int) -> Int): BorderDiagnosticRaster =
+        BorderDiagnosticRaster(width, height) { x, y ->
+            val i = index(x, y)
+            if (i < 0) shade(0, 0) else shade(data[i].toInt() and 255, other.data[i].toInt() and 255)
+        }
+
     fun raster(shade: (Int) -> Int): BorderDiagnosticRaster = BorderDiagnosticRaster(width, height) { x, y ->
         val i = index(x, y)
         shade(if (i < 0) 0 else data[i].toInt() and 255)
