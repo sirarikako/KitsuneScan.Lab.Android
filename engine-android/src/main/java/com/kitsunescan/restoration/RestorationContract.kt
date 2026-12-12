@@ -611,16 +611,15 @@ class AndroidRestorationEngine internal constructor(
         cancelled: () -> Boolean = { false },
         progress: (Int, Int) -> Unit = { _, _ -> }
     ): RecomposableRestoration {
-        var captured: QualityArtifacts? = null
-        val quality = QualityInferenceOptions(mirror = options.mirror, binarizationEnabled = options.binarizationEnabled)
-        val output = restoreInternal(
-            model, source, profile, runtime, BlendMode.NATIVE, 8, null, cancelled, progress, quality,
-            options.composition, onArtifacts = { captured = it }, preprocessing = options.preprocessing
+        require(options.preprocessing == null) { "Use one-shot restore for preprocessing references" }
+        return restoreRecomposable(
+            model, source, profile, runtime,
+            experimental = ExperimentalRestorationOptions(
+                quality = QualityInferenceOptions(mirror = options.mirror, binarizationEnabled = options.binarizationEnabled),
+                composition = options.composition
+            ),
+            cancelled = cancelled, progress = progress
         )
-        return RecomposableRestoration(output, quality.copy(
-            binarizationEnabled = output.effectiveConfig.binarizationEnabled,
-            color = options.preprocessing?.ink ?: quality.color
-        ), options.composition, checkNotNull(captured))
     }
 
     /** One model inference with an explicitly retained Float32 recomposition snapshot. */
@@ -909,7 +908,7 @@ class AndroidRestorationEngine internal constructor(
                     onArtifacts?.invoke(checkNotNull(raw.qualityArtifacts))
                     val report = paper?.report?.copy(inkPixels = raw.inkPixels)
                     rgbReference = report?.reference(scaled, raw.repairedInput, source, profile.interpolation)
-                    if (cancelled()) throw CancellationException("已取消")
+                    if (report != null && cancelled()) throw CancellationException("已取消")
                     return RestorationOutput(
                         bitmap = checkNotNull(finalOutput),
                         effectiveConfig = EffectiveConfig(

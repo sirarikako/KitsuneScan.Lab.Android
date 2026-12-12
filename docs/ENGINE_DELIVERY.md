@@ -37,7 +37,7 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 
 ## 正式预处理候选（待联合验收）
 
-`RestorationOptions.preprocessing` 为空时按旧 `binarizationEnabled` 执行。传入 `PreprocessingOptions` 后，只有 `PaperMode.GAUSSIAN_BINARY` 启用二值化。AUTO 与 Lab 共用 [版本化分析](IMAGE_STATE_ANALYSIS.md)，只有 RAW_LIKE 执行保色增强，分析失败记为 ANALYSIS_FAILED 并保守跳过。取消和明确处理失败向调用者传播。Halo 沿用默认值。
+`RestorationOptions.preprocessing` 为空时按旧 `binarizationEnabled` 执行。新的 `PreprocessingOptions` 仅由一次性 restore 接受，可重合成入口显式拒绝非空预处理请求。传入后，只有 `PaperMode.GAUSSIAN_BINARY` 启用二值化。AUTO 与 Lab 共用 [版本化分析](IMAGE_STATE_ANALYSIS.md)，只有 RAW_LIKE 执行保色增强，分析失败记为 ANALYSIS_FAILED 并保守跳过。取消和明确处理失败向调用者传播。Halo 沿用默认值。
 
 在 L1 执行分析和可选保色增强，再用原图和当前图成对执行[边缘清理](DOCUMENT_BORDER_CLEANUP.md)，随后缩放、彩笔预擦除、可选高斯、推理、合成及 OutputGrid 还原。边缘与彩笔独立，扩张以推理网格像素计。仅 Lab 可以开启杂质诊断。每页 EffectiveConfig.preprocessing 保存请求、实际方式、分析版本及依据、边缘跳过原因、是否改图和彩笔掩膜像素数。
 

@@ -59,6 +59,9 @@ class RestorationContractTest {
                     }
                 }
                 val auto = PreprocessingOptions()
+                assertThrows(IllegalArgumentException::class.java) {
+                    engine.restoreRecomposable(model, source, options = RestorationOptions(preprocessing = auto))
+                }
                 source.eraseColor(android.graphics.Color.WHITE)
                 run(auto, PaperMode.NONE, false)
                 run(auto.copy(mode = PaperMode.COLOR_ENHANCEMENT), PaperMode.COLOR_ENHANCEMENT, true)
