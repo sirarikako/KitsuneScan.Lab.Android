@@ -35,7 +35,7 @@ KitsuneScan 及其 Lab 仅供开发者本人使用，主 App 是通用文档扫�
 - `RestorationOptions.binarizationEnabled` 与 `EffectiveConfig.binarizationEnabled` 已正式化（默认 `true`，待主 App 联合真机验收冻结）；正式一次性与可重合成入口均透传该设置，输出记录本次实际设置。关闭时跳过高斯二值化，直接使用缩放后的 RGB / Float32 [0,1] 三通道输入（实验入口仍可额外使用彩笔预擦除），保留未选中区域的 RGB。该模式超出模型声明的二值输入语义，但不修改模型契约；真实模型效果待验收。关闭时 `binaryReference == null`、`whiteBackground == null`，不生成 KBR1 或二值纸面值；P1/P2 的墨迹证据与统计统一使用模型输入亮度 <192（不对实际推理图像二值化）。切换需重新推理，快照保留实际输入。RGB 模式额外保留每像素 4 字节的颜色数组，真机内存待验收。`QualityInferenceOptions` 仍为实验 API；旧六参数入口和默认二值化行为不变。
 - 实验入口及诊断（包括 `QualityImage`、原始分数、批量诊断预览和统计）仍保持 `@ExperimentalRestorationApi`。快照所有权、失效、取消、分数精度及验收见 [QUALITY_TUNING_API.md](QUALITY_TUNING_API.md)。未经联合真机验收不得冻结。
 
-## 正式预处理候选（待联合验收）
+## 正式预处理（engine-v1.0.0-rc5）
 
 `RestorationOptions.preprocessing` 为空时按旧 `binarizationEnabled` 执行。新的 `PreprocessingOptions` 仅由一次性 restore 接受，可重合成入口显式拒绝非空预处理请求。传入后，只有 `PaperMode.GAUSSIAN_BINARY` 启用二值化。AUTO 与 Lab 共用 [版本化分析](IMAGE_STATE_ANALYSIS.md)，只有 RAW_LIKE 执行保色增强，分析失败记为 ANALYSIS_FAILED 并保守跳过。取消和明确处理失败向调用者传播。Halo 沿用默认值。
 
@@ -86,6 +86,7 @@ Acceptance evidence: <record or report reference>
 - `engine-v1.0.0-rc2` 局部修整二值化参照与显式白底值验收档案见 [docs/releases/engine-v1.0.0-rc2.md](releases/engine-v1.0.0-rc2.md)（基于 PR #16 候选 `438a383`，经主 App PR #27 `vc1131` 真机验收通过后冻结）。
 - `engine-v1.0.0-rc3` 画质调节与免重新推理正式公开 API 验收档案见 [docs/releases/engine-v1.0.0-rc3.md](releases/engine-v1.0.0-rc3.md)（基于 PR #26 候选 `4179c82`，经主 App PR #45 `vc2031` 真机联合验收通过后冻结）。
 - `engine-v1.0.0-rc4` 可选二值化正式公开 API 验收档案见 [docs/releases/engine-v1.0.0-rc4.md](releases/engine-v1.0.0-rc4.md)（基于 PR #29 候选 `355783a`，经主 App PR #48 `vc2131` 真机联合验收通过后冻结）。
+- `engine-v1.0.0-rc5` 正式预处理及对齐 RGB 参照见[联合验收档案](releases/engine-v1.0.0-rc5.md)（Lab PR #35 候选 `7ffe8c8`，主 App PR #56 `vc2851`）。
 - ARM64 真机连续 10 轮量化耗时/PSS/画质对比（OpenCV 4.12.0 与 `OutputGrid.restoreToInput` 正式 `engine-v1.0.0` 冻结项）：后续按需补测。
 - 缩回输入网格插值候选（Bicubic / Lanczos4 对比 OpenCV `INTER_AREA`）：列为后续独立画质实验项，不在本次契约冻结中变更算子。
 - QNN Runtime 与 STRnet2 权重实际使用许可分别审核（见 [QNN_LICENSE_REVIEW.md](QNN_LICENSE_REVIEW.md)），仍有未确认事项；不公开分发受限制品，不以公众发行授权阻塞许可允许的开发。
