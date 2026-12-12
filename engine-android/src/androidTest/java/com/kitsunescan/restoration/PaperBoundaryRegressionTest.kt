@@ -121,6 +121,28 @@ class PaperBoundaryRegressionTest {
         } finally { raw.recycle(); current.recycle() }
     }
 
+    @Test fun shortNeutralRampStaysOnShadowPathBeforeBinarization() {
+        val source = page(320, 384) { x, y ->
+            when {
+                y < 7 -> Color.rgb(158 + y * 14, 158 + y * 14, 158 + y * 14)
+                x < 5 && y >= 30 -> black
+                x == 15 && y in 75..199 -> black
+                else -> white
+            }
+        }
+        try {
+            withResult(source, source, BorderCleanupOptions()) { run, masks ->
+                assertTrue(run.report.shadowPixels > 0)
+                assertTrue(BorderImage.GAIN in masks)
+                val exterior = masks.getValue(BorderImage.EXTERIOR).bitmap()
+                try {
+                    assertEquals(Color.BLACK, exterior.getPixel(120, 2))
+                    assertEquals(black, run.bitmap.getPixel(15, 100))
+                } finally { exterior.recycle() }
+            }
+        } finally { source.recycle() }
+    }
+
     @Test fun disconnectedPrintAndNoiseExperimentPreservePixels() {
         val w = 550
         val h = 700

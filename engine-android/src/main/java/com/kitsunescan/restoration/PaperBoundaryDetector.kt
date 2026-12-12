@@ -130,6 +130,7 @@ internal fun detectPaperBoundary(
                 sharp = luma(b) - luma(a) >= 16 || castDifference(a, b) >= 18
                 k++
             }
+            if (sharp && color < 16 && gradualRise(t, initial, end, raw)) sharp = false
             if (!sharp) reject("gradual_light_transition")
             var ink = false
             for (k in initial until end) {
@@ -303,6 +304,26 @@ internal fun detectPaperBoundary(
         }
     }
     return PaperBoundary(depth, observed, accepted, confidence, pixels, rejected)
+}
+
+/** Keep a short, smooth brightness ramp on the shadow path even when its slope is steep. */
+private inline fun gradualRise(t: Int, start: Int, end: Int, pixel: (Int, Int) -> Int): Boolean {
+    val initial = luma(pixel(t, start))
+    val deficit = luma(pixel(t, end)) - initial
+    if (deficit < 16) return false
+    var prior = initial
+    var largestStep = 0
+    var reversal = 0
+    var rises = 0
+    for (d in start + 1..end) {
+        val level = luma(pixel(t, d))
+        val delta = level - prior
+        largestStep = maxOf(largestStep, delta)
+        if (delta > 2) rises++
+        if (delta < 0) reversal -= delta
+        prior = level
+    }
+    return rises >= 3 && reversal <= maxOf(5, deficit / 10) && largestStep <= maxOf(12, deficit * 38 / 100)
 }
 
 private fun minimumChannel(pixel: Int) = minOf(pixel shr 16 and 255, pixel shr 8 and 255, pixel and 255)
