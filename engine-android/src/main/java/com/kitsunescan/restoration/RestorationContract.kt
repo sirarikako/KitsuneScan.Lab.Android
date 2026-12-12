@@ -720,7 +720,9 @@ class AndroidRestorationEngine internal constructor(
             var chosen = if (auto) (if (npuAvailable) Backend.NPU else Backend.CPU) else runtime.backend
             var fallback = if (auto && !npuAvailable) "HTP unavailable or unsupported by model" else null
 
+            val paperStart = SystemClock.elapsedRealtime()
             val paper = preprocessing?.prepare(source, cancelled)
+            val paperMs = if (paper == null) 0L else SystemClock.elapsedRealtime() - paperStart
             val base = paper?.bitmap ?: source
             val quality = if (paper == null) requestedQuality else requestedQuality.copy(
                 color = paper.report.requested.ink,
@@ -841,7 +843,7 @@ class AndroidRestorationEngine internal constructor(
                     if (cancelled()) throw CancellationException("已取消")
 
                     val scaleReport = "输入图 ${source.width}×${source.height} → 推理 ${scaled.width}×${scaled.height} → 输出 ${finalOutput.width}×${finalOutput.height} | " +
-                        "${profile.scale}× | ${if (scaled === source) "无插值" else profile.interpolation.name} | " +
+                        "${profile.scale}× | ${if (scaled === base) "无插值" else profile.interpolation.name} | " +
                         (if (quality.binarizationEnabled) "窗口 ${profile.window} → $effectiveWindow" else "二值化关闭 · RGB 输入") + " | 放大 ${scaleMs}ms · 还原 ${restoreGridMs}ms"
                     val fullLog = "$scaleReport\n${raw.log}" +
                         "\n初始合成模式: ${composition.mode.name} · 分数阈值: ${composition.handwritingThreshold} · 强制擦白阈值: ${composition.hardEraseThreshold} · AI 扩张: ${composition.expansionMode.name}/${composition.dilationRadius}px (推理网格)/${composition.expansionTarget.name}" +
@@ -893,10 +895,10 @@ class AndroidRestorationEngine internal constructor(
                         actualProviders = raw.providers,
                         sessionHit = raw.sessionHit,
                         wholeRunFallbackReason = fallback,
-                        totalMs = raw.totalMs,
+                        totalMs = raw.totalMs + paperMs,
                         ortRunMs = raw.runMs,
                         loadMs = raw.loadMs,
-                        prepMs = raw.prepMs,
+                        prepMs = raw.prepMs + paperMs,
                         inferMs = raw.inferMs,
                         scaleMs = scaleMs,
                         restoreGridMs = restoreGridMs,

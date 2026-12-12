@@ -52,6 +52,7 @@ class RestorationContractTest {
                             assertEquals(65, it.width)
                             assertEquals(67, it.height)
                             assertNotSame(source, it)
+                            if (report.inkPixels > 0) assertNotEquals(source.getPixel(32, 32), it.getPixel(32, 32))
                         }
                     } finally {
                         output.bitmap.recycle()

@@ -25,6 +25,15 @@ class DocumentBorderCleanupTest {
             val b = 8 * scale
             val zone: (Int, Int) -> Boolean = { x, y -> x < b || y < b || x >= w - b || y >= h - b }
             val src = page(w, h) { x, y -> if (zone(x, y)) dark else paper }
+            if (scale == 1) {
+                val prepared = PreprocessingOptions(mode = PaperMode.NONE, edges = borderOnly).prepare(src) { false }
+                assertTrue(prepared.report.edgeChanged)
+                val ref = checkNotNull(prepared.report.reference(prepared.bitmap, null, src, ScaleInterpolation.BICUBIC))
+                prepared.bitmap.recycle()
+                assertEquals(paper, ref.getPixel(1, 400))
+                assertEquals(dark, src.getPixel(1, 400))
+                ref.recycle()
+            }
             val stats = verifyMasks(src, borderOnly, zone)
             assertTrue("regular border recall was ${stats.first}", stats.first >= 0.98)
             assertEquals(0, stats.second)
