@@ -21,7 +21,7 @@
 | Draft | 明确归属本机制、暂存满 24 小时且起源 CI 已结束时清理。 |
 | 归属或状态不明 | 保留，输出判断原因。 |
 
-PR 关闭、构建 Workflow 完成、手动执行和每日 UTC 巡检均可触发检查。清理只从可信 main 检出脚本。发布和删除共享按产品及渠道划分的 Actions concurrency group。不同 PR 和产品可并行。私有 APK 不经过源仓 Actions Artifact，因此发布锁覆盖同一渠道的自包含 QNN 作业。清理在删除前重新读取完整 GitHub 状态。查询失败时保留资源，可等待事件或定时巡检补偿。
+Android Lab 在 PR 关闭、Android Lab P0 构建完成或手动运行时检查。清理只从可信 main 检出脚本。发布和删除共享按产品及渠道划分的 Actions concurrency group。不同 PR 和产品可并行。私有 APK 不经过源仓 Actions Artifact，因此发布锁覆盖同一渠道的自包含 QNN 作业。清理在删除前重新读取完整 GitHub 状态。查询失败或未满保留期的资源会留到下次触发时重新检查。若长期没有构建或 PR 关闭，可手动预览，确认后取消勾选 `dry_run` 再执行清理。
 
 ## 迁移与巡检
 
